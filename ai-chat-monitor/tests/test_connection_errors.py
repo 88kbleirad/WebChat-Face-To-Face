@@ -3,6 +3,7 @@ import os
 
 import pytest
 from conftest import TEST_DB
+
 import db
 
 
