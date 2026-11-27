@@ -1,53 +1,53 @@
 # WebChat AI — Flask + MySQL
 
-Đề tài: **Xây dựng WebChat AI sử dụng Flask và kết nối cơ sở dữ liệu MySQL**
+Thesis: **Building a WebChat AI with Flask connected to a MySQL database**
 
-Website chat với LLM (Flask + Jinja2), lưu hội thoại và log sử dụng API (token, độ trễ,
-băng thông) vào MySQL; dashboard thống kê bằng pandas + matplotlib.
+An LLM chat website (Flask + Jinja2) that stores conversations and logs API usage
+(tokens, latency, bandwidth) in MySQL, with a dashboard built on pandas + matplotlib.
 
-## Chạy
+## Run
 
 ```bash
 pip install -r requirements.txt
-# bật MySQL (XAMPP) → import schema.sql
-copy .env.example .env        # Windows;  Linux/macOS: cp .env.example .env
-python app.py                 # http://127.0.0.1:5000
+# start MySQL (XAMPP) → import schema.sql
+cp .env.example .env        # Windows: copy .env.example .env
+python app.py               # http://127.0.0.1:5000
 ```
 
-Mặc định `LLM_PROVIDER=mock` — chạy offline, không cần mạng, không tốn phí.
-Đổi sang `openai` hoặc `gemini` + API key trong `.env` để dùng model thật.
+`LLM_PROVIDER=mock` by default — runs offline, no network, no cost.
+Switch to `openai` or `gemini` with an API key in `.env` to use a real model.
 
-## Cấu trúc
+## Layout
 
-| Tệp | Vai trò |
+| File | Role |
 |---|---|
-| `app.py` | Flask: trang chat, `/api/chat`, dashboard, xử lý lỗi |
-| `llm.py` | Gọi model (mock/openai/gemini), đo token – độ trễ – byte |
-| `db.py` | Tầng MySQL: kết nối, ghi/đọc `conversations`, `api_logs` |
-| `schema.sql` | Tạo database `ai_chat_personal` + 2 bảng |
-| `templates/`, `static/` | Giao diện |
+| `app.py` | Flask: chat page, `/api/chat`, dashboard, error handling |
+| `llm.py` | Model calls (mock/openai/gemini), measures tokens – latency – bytes |
+| `db.py` | MySQL layer: connect, read/write `conversations`, `api_logs` |
+| `schema.sql` | Creates database `ai_chat_personal` + 2 tables |
+| `templates/`, `static/` | UI |
 
-## Endpoint
+## Endpoints
 
-| Method | Đường dẫn | Mô tả |
+| Method | Path | Description |
 |---|---|---|
-| GET | `/` | Trang chat + lịch sử phiên hiện tại |
+| GET | `/` | Chat page + current session history |
 | POST | `/api/chat` | `{"message": "..."}` → `{"status", "reply", "usage"}` |
-| POST | `/api/session` | Mở cuộc trò chuyện mới |
-| GET | `/dashboard` | Thống kê token/độ trễ/băng thông, lọc `start_date`, `end_date` |
+| POST | `/api/session` | Start a new conversation |
+| GET | `/dashboard` | Token/latency/bandwidth stats, filtered by `start_date`, `end_date` |
 
-Mã lỗi: `400` tin nhắn rỗng, `502` lỗi provider, `503` không kết nối được MySQL.
+Error codes: `400` empty message, `502` provider error, `503` MySQL unreachable.
 
-## Cơ sở dữ liệu
+## Database
 
 - `conversations` — `session_id`, `role`, `message`, `created_at`.
-- `api_logs` — token, `latency_ms`, `request_size_bytes`, `response_size_bytes`, `status`, `error_message`.
+- `api_logs` — tokens, `latency_ms`, `request_size_bytes`, `response_size_bytes`, `status`, `error_message`.
 
-## Test tầng database
+## Database tests
 
 ```bash
-set DB_NAME=ai_chat_personal_test    # Linux/macOS: export DB_NAME=ai_chat_personal_test
+export DB_NAME=ai_chat_personal_test    # Windows: set DB_NAME=ai_chat_personal_test
 pytest -q
 ```
 
-Test tự tạo database test từ `schema.sql`, không đụng database thật `ai_chat_personal`.
+Tests build the test database from `schema.sql` and never touch the real `ai_chat_personal`.
