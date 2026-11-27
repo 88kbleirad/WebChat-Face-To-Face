@@ -1,13 +1,14 @@
 """Test tài nguyên: không rò connection, connection đóng khi có exception."""
-import mysql.connector
+
 import pytest
-from conftest import TEST_DB, _admin_connect
+from conftest import TEST_DB, _admin_connect, count_rows, make_user
+from mysql.connector import Error as MySQLError
 
 import db
 
 
 def _threads_connected() -> int:
-    """Số connection đang mở (đo bằng 1 connection tạm, connection đó cũng được tính)."""
+    """Số connection đang mở (connection tạm dùng để đo cũng được tính)."""
     conn = _admin_connect()
     try:
         with conn.cursor() as cur:
@@ -17,25 +18,19 @@ def _threads_connected() -> int:
         conn.close()
 
 
-def _count_api_logs() -> int:
-    conn = _admin_connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.api_logs")
-            return cur.fetchone()[0]
-    finally:
-        conn.close()
-
-
 def test_200_calls_do_not_leak_connections():
+    an = make_user("an@example.com", "An")
+    binh = make_user("binh@example.com", "Bình")
+
     before = _threads_connected()
     for i in range(200):
-        db.log_chat(f"sess-{i}", "user", f"tin nhắn {i}")
-        db.log_api_usage(f"sess-{i}", "openai", "m", i, i, 10, 100, 200)
+        db.send_message(an["id"], binh["id"], f"tin nhắn {i}")
+        db.fetch_messages(an["id"], binh["id"], limit=5)
     after = _threads_connected()
+
     # mỗi lần gọi mở rồi đóng 1 connection -> số connection không được tăng
     assert after - before <= 1, f"rò connection: {before} -> {after}"
-    assert _count_api_logs() == 200
+    assert count_rows("messages") == 200
 
 
 def test_connection_closed_when_python_exception():
@@ -48,7 +43,7 @@ def test_connection_closed_when_python_exception():
 
 def test_connection_closed_when_sql_exception():
     holder = {}
-    with pytest.raises(mysql.connector.Error), db.connection_scope() as conn:
+    with pytest.raises(MySQLError), db.connection_scope() as conn:
         holder["conn"] = conn
         with conn.cursor() as cur:
             cur.execute("SELECT * FROM bang_khong_ton_tai")
@@ -56,10 +51,32 @@ def test_connection_closed_when_sql_exception():
 
 
 def test_sql_error_does_not_leak_connection_or_rows():
-    """Lỗi SQL thật (tràn INT) vẫn phải đóng connection và không ghi dòng nào."""
+    """Lỗi SQL thật (dữ liệu vượt kích thước cột TEXT) vẫn đóng connection, không ghi dòng nào."""
+    an = make_user("an@example.com", "An")
+    binh = make_user("binh@example.com", "Bình")
+    user_a_id, user_b_id = sorted((an["id"], binh["id"]))
+
     before = _threads_connected()
     for _ in range(20):
-        with pytest.raises(mysql.connector.Error):
-            db.log_api_usage("sess-overflow", "openai", "m", 2**31, 0, 1, 1, 1)
+        with pytest.raises(MySQLError):
+            with db.connection_scope() as conn, conn.cursor() as cur:
+                cur.execute(
+                    f"INSERT INTO `{TEST_DB}`.messages (user_a_id, user_b_id, sender_id, body) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (user_a_id, user_b_id, an["id"], "x" * (db.MAX_TEXT_BYTES + 100)),
+                )
+
     assert _threads_connected() - before <= 1
-    assert _count_api_logs() == 0
+    assert count_rows("messages") == 0
+
+
+def test_validation_errors_never_touch_database():
+    """Dữ liệu sai bị chặn ở lớp kiểm tra -> không mở connection nào."""
+    an = make_user("an@example.com", "An")
+    before = _threads_connected()
+    for _ in range(50):
+        with pytest.raises(ValueError):
+            db.send_message(an["id"], an["id"], "tự nhắn")
+        with pytest.raises(ValueError):
+            db.create_user("email-sai", "hash", "An")
+    assert _threads_connected() - before <= 1

@@ -1,64 +1,74 @@
-"""Test lỗi kết nối: DatabaseConnectionError tiếng Việt, không lộ mật khẩu."""
-import os
+"""Test lỗi kết nối: DatabaseConnectionError tiếng Việt, không lộ mật khẩu.
+
+Lưu ý: nếu máy chủ MySQL đang chạy với ``--skip-grant-tables`` (môi trường test
+tạm) thì mọi mật khẩu đều được chấp nhận — test kiểm tra sai mật khẩu sẽ tự bỏ qua.
+"""
+
+from conftest import TEST_DB, server_skips_grants
 
 import pytest
-from conftest import TEST_DB
 
 import db
 
 
-def test_wrong_port_raises_database_connection_error():
-    os.environ["DB_PORT"] = "3999"
-    try:
-        with pytest.raises(db.DatabaseConnectionError) as excinfo:
-            db.get_connection()
-        msg = str(excinfo.value)
-        assert "bật MySQL" in msg
-        assert "XAMPP" in msg
-        assert "3999" in msg  # hiển thị cổng đang thử
-    finally:
-        os.environ["DB_PORT"] = "3306"
+def test_wrong_port_raises_database_connection_error(monkeypatch):
+    monkeypatch.setenv("DB_PORT", "3999")
+    with pytest.raises(db.DatabaseConnectionError) as excinfo:
+        db.get_connection()
+    msg = str(excinfo.value)
+    assert "bật MySQL" in msg
+    assert "XAMPP" in msg
+    assert "3999" in msg  # hiển thị cổng đang thử
 
 
-def test_wrong_password_raises_friendly_error():
-    os.environ["DB_PASSWORD"] = "sai-mat-khau-123"
-    try:
-        with pytest.raises(db.DatabaseConnectionError) as excinfo:
-            db.get_connection()
-        msg = str(excinfo.value)
-        assert "mật khẩu" in msg
-        assert "sai-mat-khau-123" not in msg  # KHÔNG lộ password
-    finally:
-        os.environ["DB_PASSWORD"] = ""
+def test_wrong_password_raises_friendly_error(monkeypatch):
+    if server_skips_grants():
+        pytest.skip("MySQL đang chạy với --skip-grant-tables: không kiểm tra được mật khẩu")
+    monkeypatch.setenv("DB_PASSWORD", "sai-mat-khau-123")
+    with pytest.raises(db.DatabaseConnectionError) as excinfo:
+        db.get_connection()
+    msg = str(excinfo.value)
+    assert "mật khẩu" in msg
+    assert "sai-mat-khau-123" not in msg  # KHÔNG lộ password
 
 
-def test_nonexistent_database_raises_friendly_error():
-    os.environ["DB_NAME"] = "db_khong_ton_tai_xyz"
-    try:
-        with pytest.raises(db.DatabaseConnectionError) as excinfo:
-            db.get_connection()
-        msg = str(excinfo.value)
-        assert "Không tìm thấy database" in msg
-        assert "db_khong_ton_tai_xyz" in msg
-        assert "schema.sql" in msg
-    finally:
-        os.environ["DB_NAME"] = TEST_DB
+def test_nonexistent_database_raises_friendly_error(monkeypatch):
+    monkeypatch.setenv("DB_NAME", "db_khong_ton_tai_xyz")
+    with pytest.raises(db.DatabaseConnectionError) as excinfo:
+        db.get_connection()
+    msg = str(excinfo.value)
+    assert "Không tìm thấy database" in msg
+    assert "db_khong_ton_tai_xyz" in msg
+    assert "schema.sql" in msg
 
 
-def test_connection_error_message_never_contains_password_secrets():
+def test_connection_error_message_never_contains_password_secrets(monkeypatch):
     """Kiểm tra mọi lỗi kết nối không lộ password/driver secrets."""
-    os.environ["DB_PORT"] = "3999"
-    try:
-        with pytest.raises(Exception) as excinfo:
-            db.get_connection()
-        # lần theo toàn bộ chuỗi lỗi + nguyên nhân gốc
-        parts = [str(excinfo.value)]
-        e = excinfo.value
-        while getattr(e, "__cause__", None) is not None:
-            e = e.__cause__
-            parts.append(str(e))
-        joined = "\n".join(parts).lower()
-        assert "password" not in joined
-        assert "sai-mat-khau" not in joined
-    finally:
-        os.environ["DB_PORT"] = "3306"
+    monkeypatch.setenv("DB_PORT", "3999")
+    with pytest.raises(Exception) as excinfo:
+        db.get_connection()
+    # lần theo toàn bộ chuỗi lỗi + nguyên nhân gốc
+    parts = [str(excinfo.value)]
+    error = excinfo.value
+    while getattr(error, "__cause__", None) is not None:
+        error = error.__cause__
+        parts.append(str(error))
+    joined = "\n".join(parts).lower()
+    assert "password" not in joined
+    assert "sai-mat-khau" not in joined
+
+
+def test_invalid_port_configuration_raises_value_error(monkeypatch):
+    monkeypatch.setenv("DB_PORT", "khong-phai-so")
+    with pytest.raises(ValueError, match="DB_PORT không hợp lệ"):
+        db.get_connection()
+
+
+def test_environment_defaults_point_to_local_webchat_database(monkeypatch):
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        monkeypatch.delenv(key, raising=False)
+    config = db._db_config()
+    assert config["host"] == "localhost"
+    assert config["port"] == 3306
+    assert config["database"] == "webchat_db"
+    assert config["database"] != TEST_DB  # tên DB test luôn khác DB thật

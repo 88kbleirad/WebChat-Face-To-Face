@@ -1,9 +1,8 @@
-"""Fixtures dùng chung cho bộ test database ai-chat-monitor.
+"""Fixtures dùng chung cho bộ test database của WebChat.
 
-- Luôn chạy trên database riêng ai_chat_personal_test (từ biến môi
-  trường DB_NAME, không hard-code). CẤM tuyệt đối chạy trên
-  ai_chat_personal thật.
-- Database test được xóa và tạo lại từ schema.sql một lần cho cả phiên,
+- Luôn chạy trên database riêng ``webchat_db_test`` (từ biến môi trường
+  ``DB_NAME``, không hard-code). CẤM tuyệt đối chạy trên ``webchat_db`` thật.
+- Database test được xoá và tạo lại từ ``schema.sql`` một lần cho cả phiên,
   và bị TRUNCATE trước mỗi test để cách ly.
 """
 import os
@@ -16,26 +15,32 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # Mặc định dùng database test riêng; có thể ghi đè qua env DB_NAME
-os.environ.setdefault("DB_NAME", "ai_chat_personal_test")
+os.environ.setdefault("DB_NAME", "webchat_db_test")
+os.environ.setdefault("FLASK_SECRET_KEY", "khoa-bi-mat-cho-test")
 TEST_DB = os.environ["DB_NAME"]
 
-if TEST_DB == "ai_chat_personal":
+if TEST_DB == "webchat_db":
     raise RuntimeError(
-        "CẤM: không được chạy test trên database thật ai_chat_personal. "
-        "Dùng DB_NAME=ai_chat_personal_test"
+        "CẤM: không được chạy test trên database thật webchat_db. "
+        "Dùng DB_NAME=webchat_db_test"
     )
 
-import mysql.connector
-import pytest
+import mysql.connector  # noqa: E402
+import pytest  # noqa: E402
 
-from db import _db_config
+from db import _db_config  # noqa: E402
+from werkzeug.security import generate_password_hash  # noqa: E402
+
+import db  # noqa: E402
+
+TABLES = ("messages", "chat_states", "typing_state", "friend_requests", "users")
 
 
 def _admin_connect():
-    """Kết nối MySQL không chọn database (để tạo/xóa DB test).
+    """Kết nối MySQL không chọn database (để tạo/xoá DB test).
 
     BẮT BUỘC bật autocommit: nếu không, các lệnh SELECT của test
-    giữ transaction mở → khóa metadata (MDL) → TRUNCATE ở fixture
+    giữ transaction mở → khoá metadata (MDL) → TRUNCATE ở fixture
     sau đó bị treo vô hạn chờ lock.
     """
     cfg = _db_config()
@@ -49,7 +54,7 @@ def _admin_connect():
 def _schema_statements(db_name: str) -> list[str]:
     """Đọc schema.sql, thay tên database, trả về danh sách câu lệnh."""
     content = (REPO_ROOT / "schema.sql").read_text(encoding="utf-8")
-    content = content.replace("ai_chat_personal", db_name)
+    content = content.replace("webchat_db", db_name)
     return [s.strip() for s in content.split(";") if s.strip()]
 
 
@@ -74,7 +79,7 @@ def _admin_connection_scope():
 
 @pytest.fixture(scope="session", autouse=True)
 def prepare_test_database():
-    """Xóa và tạo lại database test từ schema.sql một lần cho cả phiên."""
+    """Xoá và tạo lại database test từ schema.sql một lần cho cả phiên."""
     with _admin_connection_scope() as conn:
         cursor = conn.cursor()
         cursor.execute(f"DROP DATABASE IF EXISTS `{TEST_DB}`")
@@ -85,11 +90,68 @@ def prepare_test_database():
 
 @pytest.fixture(autouse=True)
 def clean_tables(prepare_test_database):
-    """TRUNCATE cả hai bảng trước mỗi test để cách ly dữ liệu."""
+    """Xoá sạch dữ liệu cả ba bảng trước mỗi test để cách ly."""
     with _admin_connection_scope() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"TRUNCATE TABLE `{TEST_DB}`.conversations")
-        cursor.execute(f"TRUNCATE TABLE `{TEST_DB}`.api_logs")
+        cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
+        for table in TABLES:
+            cursor.execute(f"TRUNCATE TABLE `{TEST_DB}`.{table}")
+        cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
         conn.commit()
         cursor.close()
     yield
+
+
+# --------------------------------------------------------------------------- #
+# Hàm hỗ trợ dùng trong test
+# --------------------------------------------------------------------------- #
+def count_rows(table: str) -> int:
+    """Số dòng hiện có của một bảng trong database test."""
+    assert table in TABLES, f"bảng không hợp lệ: {table}"
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.{table}")
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def server_skips_grants() -> bool:
+    """True nếu máy chủ MySQL đang chạy với ``--skip-grant-tables``."""
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("SHOW VARIABLES LIKE 'skip_grant_tables'")
+        row = cursor.fetchone()
+    return bool(row) and str(row[1]).upper() in ("ON", "1")
+
+
+def make_user(
+    email: str,
+    full_name: str = "Người dùng",
+    password: str = "matkhau123",
+    native_language: str = "Vietnamese",
+    learning_language: str = "English",
+    **profile: object,
+) -> dict:
+    """Tạo người dùng đã khai báo hồ sơ (mật khẩu thật, đăng nhập được).
+
+    Returns:
+        dict hồ sơ người dùng (có ``id``, ``is_onboarded`` = 1).
+    """
+    user_id = db.create_user(email, generate_password_hash(password), full_name)
+    db.save_onboarding(
+        user_id,
+        full_name=full_name,
+        native_language=native_language,
+        learning_language=learning_language,
+        bio=profile.get("bio"),
+        location=profile.get("location"),
+        profile_pic=profile.get("profile_pic"),
+    )
+    user = db.get_user(user_id)
+    assert user is not None
+    return user
+
+
+def be_friends(sender_id: int, recipient_id: int) -> int:
+    """Gửi lời mời rồi chấp nhận; trả về id lời mời."""
+    request_id = db.send_friend_request(sender_id, recipient_id)
+    assert db.accept_friend_request(recipient_id, request_id)
+    return request_id

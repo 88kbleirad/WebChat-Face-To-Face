@@ -1,8 +1,9 @@
-"""Test hiệu năng index: 10.000 dòng, truy vấn lọc theo ngày phải dùng index."""
+"""Test hiệu năng index: 10.000 tin nhắn, truy vấn phải dùng đúng index."""
+
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from conftest import TEST_DB, _admin_connect
+from conftest import TEST_DB, _admin_connect, make_user
 
 import db
 
@@ -12,30 +13,33 @@ DAY2 = datetime(2026, 1, 2, 0, 0, 0)
 DAY3 = datetime(2026, 1, 3, 0, 0, 0)
 
 
-def _seed(rows: int = ROWS) -> None:
-    """Chèn nhanh bằng executemany: mỗi dòng cách nhau 1 phút."""
+def _seed(rows: int = ROWS) -> tuple[dict, dict]:
+    """Tạo 2 người dùng rồi chèn nhanh ``rows`` tin nhắn (mỗi dòng cách 1 phút)."""
+    an = make_user("an@example.com", "An")
+    binh = make_user("binh@example.com", "Bình")
+    user_a_id, user_b_id = sorted((an["id"], binh["id"]))
+
     conn = _admin_connect()
     try:
         with conn.cursor() as cur:
             cur.executemany(
-                f"INSERT INTO `{TEST_DB}`.api_logs (session_id, provider, model_name, "
-                "prompt_tokens, completion_tokens, total_tokens, latency_ms, "
-                "request_size_bytes, response_size_bytes, status, error_message, created_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'success',NULL,%s)",
+                f"INSERT INTO `{TEST_DB}`.messages "
+                "(user_a_id, user_b_id, sender_id, body, created_at) "
+                "VALUES (%s, %s, %s, %s, %s)",
                 [
-                    ("s", "openai", "gpt-4o-mini", 10, 20, 30, 100, 500, 900,
-                     BASE + timedelta(minutes=i))
+                    (user_a_id, user_b_id, an["id"], "tin", BASE + timedelta(minutes=i))
                     for i in range(rows)
                 ],
             )
         conn.commit()
     finally:
         conn.close()
+    return an, binh
 
 
 @contextmanager
 def _capture_queries():
-    """Bắt lại đúng câu SQL mà db.py phát ra khi gọi fetch_usage_data."""
+    """Bắt lại đúng câu SQL mà db.py phát ra."""
     captured: list[tuple[str, tuple]] = []
     real_scope = db.connection_scope
 
@@ -68,52 +72,81 @@ def _capture_queries():
 
 
 def _explain(conn, sql: str, params) -> dict:
+    """EXPLAIN câu SQL (trỏ sang database test) và trả về dòng kế hoạch đầu tiên."""
+    scoped_sql = (
+        sql.replace("messages", f"`{TEST_DB}`.messages")
+        .replace("users", f"`{TEST_DB}`.users")
+    )
     with conn.cursor() as cur:
-        cur.execute("EXPLAIN " + sql.replace("FROM api_logs", f"FROM `{TEST_DB}`.api_logs"), params)
+        cur.execute("EXPLAIN " + scoped_sql, params)
         cols = [d[0] for d in cur.description]
-        rows = cur.fetchall()
-    return dict(zip(cols, rows[0]))
+        rows = cur.fetchall() or []
+    assert rows, "EXPLAIN không trả về dòng nào"
+    plans = [dict(zip(cols, row)) for row in rows]
+    # Với JOIN, EXPLAIN trả nhiều dòng: chọn dòng của bảng messages
+    for plan in plans:
+        if plan.get("table") in ("messages", "m"):
+            return plan
+    return plans[0]
 
 
 def test_10000_rows_and_index_used_for_date_filter():
-    _seed()
+    an, binh = _seed()
 
-    # 1. Chèn đủ 10.000 dòng
     conn = _admin_connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.api_logs")
+            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.messages")
             assert cur.fetchone()[0] == ROWS
 
-        # 2. Lấy đúng câu SQL mà db.py phát ra
+        # 1. Lấy đúng câu SQL mà db.py phát ra (tin nhắn theo ngày + tên người gửi)
         with _capture_queries() as captured:
-            df = db.fetch_usage_data("2026-01-02", "2026-01-02")
-        assert len(captured) == 1
-        sql, params = captured[0]
+            df = db.fetch_messages_between("2026-01-02", "2026-01-02")
+        assert len(captured) == 2
+        sql, params = next((s, p) for s, p in captured if "FROM messages" in s)
         assert "DATE(" not in sql.upper(), "không được bọc cột trong DATE() — mất index"
         assert "created_at >= %s" in sql and "created_at < %s" in sql
         assert sql.endswith("ORDER BY created_at DESC, id DESC")
 
-        # 3. Ngày 2026-01-02 có 1440 dòng (mỗi phút 1 dòng)
+        # 2. Ngày 2026-01-02 có 1440 dòng (mỗi phút 1 dòng)
         assert len(df) == 1440
         assert set(df["created_at"].dt.date) == {DAY2.date()}
+        assert set(df["sender_name"]) == {"An"}
 
-        # 4. EXPLAIN chính câu SQL đó -> phải dùng idx_api_logs_created_at, type=range
+        # 3. EXPLAIN chính câu SQL đó -> phải dùng idx_messages_created_at, type=range
         plan = _explain(conn, sql, params)
     finally:
         conn.close()
 
     assert plan["type"] == "range", f"kế hoạch truy vấn không dùng range: {plan}"
-    assert plan["key"] == "idx_api_logs_created_at", f"không dùng index mong đợi: {plan}"
-    assert int(plan["rows"]) > 0
-    assert int(plan["rows"]) < ROWS, "ước lượng phải nhỏ hơn toàn bảng (index có chọn lọc)"
+    assert plan["key"] == "idx_messages_created_at", f"không dùng index mong đợi: {plan}"
+    assert 0 < int(plan["rows"]) < ROWS, "ước lượng phải nhỏ hơn toàn bảng (index có chọn lọc)"
+
+
+def test_index_used_for_pair_conversation():
+    an, binh = _seed(rows=2000)
+
+    conn = _admin_connect()
+    try:
+        with _capture_queries() as captured:
+            messages = db.fetch_messages(an["id"], binh["id"], limit=200)
+        assert len(captured) == 1
+        sql, params = captured[0]
+        assert "m.user_a_id = %s AND m.user_b_id = %s" in sql
+        assert len(messages) == 200  # LIMIT vẫn giữ 200 tin mới nhất
+        plan = _explain(conn, sql, params)
+    finally:
+        conn.close()
+
+    assert plan["key"] == "idx_messages_room", f"truy vấn theo cặp không dùng idx_messages_room: {plan}"
+    assert plan["type"] in ("range", "ref", "index"), f"kế hoạch truy vấn bất thường: {plan}"
 
 
 def test_filter_range_boundaries_at_scale():
-    _seed()
+    an, binh = _seed()
     # [2026-01-01, 2026-01-02] = 2 ngày = 2880 dòng
-    assert len(db.fetch_usage_data("2026-01-01", "2026-01-02")) == 2880
-    # chỉ start: từ 2026-01-02 trở đi = 10000 - 1440
-    assert len(db.fetch_usage_data("2026-01-02")) == ROWS - 1440
+    assert len(db.fetch_messages_between("2026-01-01", "2026-01-02")) == 2880
+    # chỉ start: từ 2026-01-02 trở đi
+    assert len(db.fetch_messages_between("2026-01-02")) == ROWS - 1440
     # khoảng rỗng
-    assert db.fetch_usage_data(DAY3, DAY2).empty
+    assert db.fetch_messages_between(DAY3, DAY2).empty

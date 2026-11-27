@@ -1,24 +1,10 @@
 """Test test_db.py (script kiểm thử thủ công) chạy đúng trên database test."""
+
 import os
 import subprocess
 import sys
 
-from conftest import REPO_ROOT, TEST_DB, _admin_connect
-
-
-def _counts():
-    conn = _admin_connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.conversations")
-            conv = cur.fetchone()[0]
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.api_logs")
-            api = cur.fetchone()[0]
-            cur.execute(f"SELECT total_tokens FROM `{TEST_DB}`.api_logs ORDER BY id DESC LIMIT 1")
-            total = cur.fetchone()
-        return conv, api, (total[0] if total else None)
-    finally:
-        conn.close()
+from conftest import REPO_ROOT, TEST_DB, count_rows
 
 
 def test_test_db_script_runs_and_writes_expected_rows():
@@ -33,11 +19,15 @@ def test_test_db_script_runs_and_writes_expected_rows():
     )
     assert proc.returncode == 0, f"stderr: {proc.stderr}"
     assert "[OK]" in proc.stdout
-    assert "api_logs" in proc.stdout
-    assert "total_tokens" in proc.stdout
-    assert "200" in proc.stdout  # 120 + 80
+    assert "friend_requests" in proc.stdout
+    assert "messages" in proc.stdout
+    assert "chat_states" in proc.stdout
+    assert "typing_state" in proc.stdout
+    assert "Hộp thư" in proc.stdout
+    assert "Kích thước các bảng" in proc.stdout
 
-    conv, api, total = _counts()
-    assert conv == 1
-    assert api == 1
-    assert total == 200
+    assert count_rows("users") == 2
+    assert count_rows("friend_requests") == 1
+    assert count_rows("messages") == 2  # 1 tin + 1 tin trả lời
+    assert count_rows("chat_states") == 1
+    assert count_rows("typing_state") == 1

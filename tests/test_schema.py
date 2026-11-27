@@ -1,5 +1,6 @@
-"""Test schema.sql: idempotent, bảng, cột, kiểu, index, charset utf8mb4."""
+"""Test schema.sql: idempotent, bảng, cột, kiểu, index, khoá ngoại, charset utf8mb4."""
 
+import mysql.connector
 from conftest import TEST_DB, _admin_connect, apply_schema
 
 
@@ -24,130 +25,265 @@ def test_schema_import_idempotent(prepare_test_database):
 def test_required_tables_exist():
     conn = _admin_connect()
     try:
-        tables = {r[0] for r in _exec(
+        rows = _exec(
             conn,
-            "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema=%s",
+            "SELECT table_name FROM information_schema.TABLES WHERE table_schema = %s",
             (TEST_DB,),
-        )}
+        )
     finally:
         conn.close()
-    assert {"conversations", "api_logs"} <= tables
+    tables = {r[0] for r in rows}
+    assert {"users", "friend_requests", "messages", "chat_states", "typing_state"} <= tables
 
 
 def _columns(conn, table):
+    rows = _exec(
+        conn,
+        """
+        SELECT column_name, column_type, is_nullable, column_default, column_key
+          FROM information_schema.COLUMNS
+         WHERE table_schema = %s AND table_name = %s
+        """,
+        (TEST_DB, table),
+    )
     return {
-        r[0]: {"type": r[1], "null": r[2], "default": r[3], "extra": r[4]}
-        for r in _exec(
-            conn,
-            "SELECT column_name, column_type, is_nullable, column_default, extra "
-            "FROM information_schema.columns WHERE table_schema=%s AND table_name=%s",
-            (TEST_DB, table),
-        )
+        name: {"type": ctype, "nullable": nullable, "default": default, "key": key}
+        for name, ctype, nullable, default, key in rows
     }
 
 
-def test_conversations_columns_types():
+def test_users_columns_types():
     conn = _admin_connect()
     try:
-        cols = _columns(conn, "conversations")
+        cols = _columns(conn, "users")
     finally:
         conn.close()
-    assert cols["id"]["type"] == "int"
-    assert cols["id"]["extra"] == "auto_increment"
-    assert cols["session_id"]["type"] == "varchar(64)"
-    assert cols["session_id"]["null"] == "NO"
-    assert cols["role"]["type"] == "enum('user','assistant','system')"
-    assert cols["role"]["null"] == "NO"
-    assert cols["message"]["type"] == "text"
-    assert cols["message"]["null"] == "NO"
-    assert cols["created_at"]["type"] == "datetime"
-    assert cols["created_at"]["default"] is not None
+
+    assert set(cols) == {
+        "id",
+        "email",
+        "password_hash",
+        "full_name",
+        "bio",
+        "location",
+        "native_language",
+        "learning_language",
+        "profile_pic",
+        "is_onboarded",
+        "created_at",
+        "last_seen_at",
+    }
+    assert cols["email"]["type"] == "varchar(190)"
+    assert cols["password_hash"]["type"] == "varchar(255)"
+    assert cols["full_name"]["type"] == "varchar(120)"
+    assert cols["bio"]["type"] == "text"
+    assert cols["is_onboarded"]["type"] == "tinyint(1)"
+    assert cols["is_onboarded"]["default"] == "0"
+    assert cols["is_onboarded"]["nullable"] == "NO"
+    assert cols["last_seen_at"]["nullable"] == "YES"
     assert "CURRENT_TIMESTAMP" in (cols["created_at"]["default"] or "").upper()
 
 
-def test_api_logs_columns_types():
+def test_friend_requests_columns_types():
     conn = _admin_connect()
     try:
-        cols = _columns(conn, "api_logs")
+        cols = _columns(conn, "friend_requests")
     finally:
         conn.close()
-    expected = {
-        "id": "int",
-        "session_id": "varchar(64)",
-        "created_at": "datetime",
-        "provider": "varchar(32)",
-        "model_name": "varchar(64)",
-        "prompt_tokens": "int",
-        "completion_tokens": "int",
-        "total_tokens": "int",
-        "latency_ms": "int",
-        "request_size_bytes": "int",
-        "response_size_bytes": "int",
-        "status": "enum('success','error')",
-        "error_message": "text",
+
+    assert set(cols) == {
+        "id",
+        "sender_id",
+        "recipient_id",
+        "status",
+        "created_at",
+        "responded_at",
     }
-    for col, typ in expected.items():
-        assert col in cols, f"thiếu cột {col}"
-        assert cols[col]["type"] == typ, f"{col}: {cols[col]['type']} != {typ}"
-    assert cols["error_message"]["null"] == "YES"
-    assert cols["status"]["default"] == "success"
-    assert cols["prompt_tokens"]["default"] == "0"
+    assert cols["status"]["type"] == "enum('pending','accepted','rejected')"
+    # MariaDB trả default của ENUM kèm dấu nháy ('pending'), MySQL thì không
+    assert (cols["status"]["default"] or "").strip("'") == "pending"
+    assert cols["responded_at"]["nullable"] == "YES"
+
+
+def test_messages_columns_types():
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "messages")
+    finally:
+        conn.close()
+
+    assert set(cols) == {
+        "id",
+        "user_a_id",
+        "user_b_id",
+        "sender_id",
+        "body",
+        "reply_to_id",
+        "created_at",
+        "edited_at",
+        "deleted_at",
+    }
+    assert cols["body"]["type"] == "text"
+    assert cols["body"]["nullable"] == "NO"
+    assert cols["reply_to_id"]["nullable"] == "YES"
+    assert cols["edited_at"]["nullable"] == "YES"
+    assert cols["deleted_at"]["nullable"] == "YES"
+
+
+def test_chat_states_columns_types():
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "chat_states")
+    finally:
+        conn.close()
+
+    assert set(cols) == {"user_id", "peer_id", "last_read_message_id", "updated_at"}
+    assert cols["last_read_message_id"]["type"] == "int(11)"
+    assert cols["last_read_message_id"]["default"] == "0"
+
+
+def test_typing_state_columns_types():
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "typing_state")
+    finally:
+        conn.close()
+
+    assert set(cols) == {"user_id", "peer_id", "typing_at"}
+    assert cols["typing_at"]["nullable"] == "NO"
+
+
+def _indexes(conn, table):
+    rows = _exec(
+        conn,
+        """
+        SELECT index_name, GROUP_CONCAT(column_name ORDER BY seq_in_index) AS cols
+          FROM information_schema.STATISTICS
+         WHERE table_schema = %s AND table_name = %s
+         GROUP BY index_name
+        """,
+        (TEST_DB, table),
+    )
+    return {name: cols for name, cols in rows}
 
 
 def test_required_indexes():
     conn = _admin_connect()
     try:
+        users = _indexes(conn, "users")
+        requests = _indexes(conn, "friend_requests")
+        messages = _indexes(conn, "messages")
+    finally:
+        conn.close()
+
+    assert users["uq_users_email"] == "email"
+    assert users["idx_users_languages"] == "native_language,learning_language"
+    assert requests["uq_friend_requests_pair"] == "sender_id,recipient_id"
+    assert requests["idx_friend_requests_recipient"] == "recipient_id,status"
+    assert messages["idx_messages_room"] == "user_a_id,user_b_id,id"
+    assert messages["idx_messages_created_at"] == "created_at"
+    assert messages["idx_messages_reply"] == "reply_to_id"
+
+
+def test_chat_state_indexes():
+    conn = _admin_connect()
+    try:
+        states = _indexes(conn, "chat_states")
+        typing = _indexes(conn, "typing_state")
+    finally:
+        conn.close()
+
+    assert states["PRIMARY"] == "user_id,peer_id"
+    assert "idx_chat_states_peer" in states
+    assert typing["PRIMARY"] == "user_id"
+
+
+def test_foreign_keys():
+    conn = _admin_connect()
+    try:
         rows = _exec(
             conn,
-            "SELECT table_name, index_name, seq_in_index, column_name, non_unique "
-            "FROM information_schema.statistics WHERE table_schema=%s",
+            """
+            SELECT table_name, column_name, referenced_table_name
+              FROM information_schema.KEY_COLUMN_USAGE
+             WHERE table_schema = %s AND referenced_table_name IS NOT NULL
+            """,
             (TEST_DB,),
         )
     finally:
         conn.close()
-    idx = {}
-    for table, name, seq, column, non_unique in rows:
-        if name == "PRIMARY":
-            continue
-        entry = idx.setdefault((table, name), {"cols": {}, "non_unique": bool(non_unique)})
-        entry["cols"][seq] = column
-
-    expected = {
-        ("api_logs", "idx_api_logs_created_at"): "created_at",
-        ("api_logs", "idx_api_logs_model_name"): "model_name",
-        ("conversations", "idx_conversations_session_id"): "session_id",
-    }
-    for key, column in expected.items():
-        assert key in idx, f"thiếu index {key[1]} trên bảng {key[0]}"
-        assert idx[key]["cols"] == {1: column}, (
-            f"{key[1]} phải index đúng cột {column}, nhận {idx[key]['cols']}"
-        )
-        assert idx[key]["non_unique"] is True
-    # không có index lạc (ngoài PRIMARY và 3 index yêu cầu)
-    assert set(idx) == set(expected)
+    pairs = {(t, c, r) for t, c, r in rows}
+    assert ("friend_requests", "sender_id", "users") in pairs
+    assert ("friend_requests", "recipient_id", "users") in pairs
+    assert ("messages", "user_a_id", "users") in pairs
+    assert ("messages", "user_b_id", "users") in pairs
+    assert ("messages", "sender_id", "users") in pairs
+    assert ("messages", "reply_to_id", "messages") in pairs
+    assert ("chat_states", "user_id", "users") in pairs
+    assert ("chat_states", "peer_id", "users") in pairs
+    assert ("typing_state", "user_id", "users") in pairs
+    assert ("typing_state", "peer_id", "users") in pairs
 
 
 def test_charset_utf8mb4():
     conn = _admin_connect()
     try:
-        db = _exec(
+        rows = _exec(
             conn,
-            "SELECT default_character_set_name, default_collation_name "
-            "FROM information_schema.schemata WHERE schema_name=%s",
+            """
+            SELECT table_collation FROM information_schema.TABLES
+             WHERE table_schema = %s
+            """,
             (TEST_DB,),
-        )[0]
-        colls = {
-            r[0]
-            for r in _exec(
-                conn,
-                "SELECT table_collation FROM information_schema.tables "
-                "WHERE table_schema=%s AND table_name IN ('conversations','api_logs')",
-                (TEST_DB,),
-            )
-        }
+        )
     finally:
         conn.close()
-    assert db[0] == "utf8mb4"
-    assert db[1] == "utf8mb4_unicode_ci"
-    assert colls == {"utf8mb4_unicode_ci"}
+    collations = {r[0] for r in rows}
+    assert collations == {"utf8mb4_unicode_ci"}
+
+
+def test_unique_email_enforced_by_database():
+    """DB tự chặn email trùng (kể cả khi ghi thẳng, không qua db.py)."""
+    conn = _admin_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"INSERT INTO `{TEST_DB}`.users (email, password_hash, full_name) "
+                "VALUES ('trung@example.com', 'h', 'A')"
+            )
+            try:
+                cur.execute(
+                    f"INSERT INTO `{TEST_DB}`.users (email, password_hash, full_name) "
+                    "VALUES ('trung@example.com', 'h', 'B')"
+                )
+                raise AssertionError("email trùng phải bị chặn")
+            except mysql.connector.Error as e:
+                assert e.errno == 1062  # ER_DUP_ENTRY
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_messages_pair_order_check_constraint():
+    """user_a_id < user_b_id được ràng buộc; ghi sai chiều bị chặn."""
+    conn = _admin_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"INSERT INTO `{TEST_DB}`.users (email, password_hash, full_name) VALUES "
+                "('a@example.com','h','A'), ('b@example.com','h','B')"
+            )
+            cur.execute(f"SELECT MIN(id), MAX(id) FROM `{TEST_DB}`.users")
+            low, high = cur.fetchone()
+            conn.commit()
+            try:
+                cur.execute(
+                    f"INSERT INTO `{TEST_DB}`.messages (user_a_id, user_b_id, sender_id, body) "
+                    "VALUES (%s, %s, %s, 'sai chieu')",
+                    (high, low, high),
+                )
+                raise AssertionError("chk_messages_pair_order phải chặn dữ liệu sai chiều")
+            except mysql.connector.Error as e:
+                assert e.errno in (3819, 4025)  # CHECK constraint failed (MySQL / MariaDB)
+    finally:
+        conn.close()

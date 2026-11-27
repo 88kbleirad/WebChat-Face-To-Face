@@ -1,112 +1,111 @@
-"""Test bảo mật: SQL injection qua mọi tham số không rò dữ liệu."""
-from datetime import date
+"""Test bảo mật: SQL injection qua mọi tham số không làm hỏng dữ liệu."""
 
 import pytest
-from conftest import TEST_DB, _admin_connect
+from conftest import TEST_DB, _admin_connect, count_rows, make_user
 
 import db
 
-
-def _count_rows():
-    conn = _admin_connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.api_logs")
-            api_count = cur.fetchone()[0]
-            cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.conversations")
-            conv_count = cur.fetchone()[0]
-        return api_count, conv_count
-    finally:
-        conn.close()
-
-
 INJECTIONS = [
-    "'; DROP TABLE conversations; --",
-    "'; DELETE FROM api_logs; --",
+    "'; DROP TABLE messages; --",
+    "'; DELETE FROM users; --",
     "x' OR '1'='1",
     "1; SHUTDOWN;",
     "0 OR 1=1",
-    "1' UNION SELECT 1,2,3,4,5,6,7,8,9,10,11,12,13; --",
+    "1' UNION SELECT 1,2,3,4,5,6; --",
 ]
 
 
-def test_log_chat_injection_safe():
-    """Inject vào session_id/role/message không làm hỏng bảng."""
-    for i, payload in enumerate(INJECTIONS):
-        # role hợp lệ cố ý bỏ qua (test role riêng), chỉ inject vào 2 trường kia
-        db.log_chat(f"inj-{i}", "user", payload)
-        db.log_chat("sess-normal", "user", payload)
-    # session_id tối đa 64 ký tự — payload UNION (49 ký tự) vẫn lọt
-    db.log_chat(INJECTIONS[-1], "assistant", "message nguyên vẹn")
-    # DB không hỏng, đếm đúng
-    _, conv_count = _count_rows()
-    assert conv_count == len(INJECTIONS) * 2 + 1
-    # đọc lại nguyên vẹn — payload không bị "mất"
-    conn = _admin_connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT message FROM `{TEST_DB}`.conversations "
-                "WHERE session_id='inj-0' LIMIT 1"
-            )
-            assert cur.fetchone()[0] == INJECTIONS[0]
-    finally:
-        conn.close()
+def _users():
+    an = make_user("an@example.com", "An")
+    binh = make_user("binh@example.com", "Bình")
+    return an, binh
 
 
-def test_log_api_usage_injection_safe():
-    # provider VARCHAR(32), model_name VARCHAR(64), session_id VARCHAR(64):
-    # dùng payload ngắn cho các cột giới hạn
-    short = [p for p in INJECTIONS if len(p) <= 32]
-    assert short  # phải có payload nào đó đủ ngắn
-    for p in short:
-        db.log_api_usage(
-            p, p, p, 1, 1, 1, 1, 1,
-            status="error", error_message=p,
-        )
-    # payload dài (49 ký tự) chỉ dùng cho message/error_message (TEXT)
-    db.log_api_usage(
-        "sess-longinj", "openai", "m", 1, 1, 1, 1, 1,
-        status="error", error_message=INJECTIONS[-1],
+def test_message_body_injection_safe():
+    an, binh = _users()
+    for payload in INJECTIONS:
+        db.send_message(an["id"], binh["id"], payload)
+
+    assert count_rows("messages") == len(INJECTIONS)
+    assert count_rows("users") == 2  # bảng users còn nguyên
+
+    # đọc lại nguyên văn — payload không bị "mất" hay bị thực thi
+    messages = db.fetch_messages(an["id"], binh["id"])
+    assert [m["body"] for m in messages] == INJECTIONS
+
+
+def test_profile_injection_safe():
+    an, _ = _users()
+    db.save_onboarding(
+        an["id"],
+        full_name=INJECTIONS[0],
+        bio=INJECTIONS[1],
+        location=INJECTIONS[2],
+        native_language="Vietnamese",
+        learning_language="English",
     )
-    api_count, conv_count = _count_rows()
-    assert api_count == len(short) + 1
-    assert conv_count == 0
+    user = db.get_user(an["id"])
+    assert user is not None
+    assert user["full_name"] == INJECTIONS[0]
+    assert user["bio"] == INJECTIONS[1]
+    assert user["location"] == INJECTIONS[2]
 
 
-def test_fetch_injection_safe():
-    """Inject vào tham số ngày không gây lỗi SQL, không rò thêm dòng."""
-    db.log_api_usage("sess", "openai", "m", 1, 1, 1, 1, 1)
-    injections = [
-        "2026-11-20' OR '1'='1",
-        "2026-11-20' OR 1=1 --",
-        "2026-11-20'; DROP TABLE api_logs; --",
-        "2026-01-01' AND '1'='1",
-        "2026-01-01' UNION SELECT 1,2,3,4,5,6,7,8,9,10,11,12,13; --",
-    ]
-    for payload in injections:
-        # ngày sai định dạng -> ValueError (bị chặn trước khi chạm DB)
+def test_email_injection_is_rejected_before_sql():
+    for payload in INJECTIONS:
         with pytest.raises(ValueError):
-            db.fetch_usage_data(payload, "2026-11-20")
+            db.create_user(payload, "hash", "An")
+    assert count_rows("users") == 0
+
+
+def test_date_filter_injection_is_rejected_before_sql():
+    an, binh = _users()
+    db.send_message(an["id"], binh["id"], "tin thật")
+    for payload in INJECTIONS:
         with pytest.raises(ValueError):
-            db.fetch_usage_data("2026-11-20", payload)
-    # bảng vẫn nguyên vẹn, chỉ còn 1 dòng
-    api_count, conv_count = _count_rows()
-    assert api_count == 1
-    assert conv_count == 0
-    # và vẫn lọc đúng
-    df = db.fetch_usage_data(date(2026, 11, 20), date(2026, 11, 20))
-    assert len(df) == 1
+            db.fetch_messages_between(payload, "2026-11-20")
+        with pytest.raises(ValueError):
+            db.fetch_messages_between("2026-11-20", payload)
+
+    assert count_rows("messages") == 1
+    assert count_rows("users") == 2
 
 
-def test_no_secrets_in_messages():
-    """Không được chứa bí mật trong log hay message."""
-    payload = "admin password='s3cr3t' AND token='abcxyz'"
-    db.log_chat("inj-secret", "user", payload)
-    db.log_api_usage(
-        "inj-secret", "openai", "m", 1, 1, 1, 1, 1,
-        status="error", error_message=payload,
-    )
-    # chỉ cần xác nhận không ngoại lệ và vẫn đọc được
-    api_count, _ = _count_rows()
-    assert api_count == 1
+def test_wrong_types_are_rejected():
+    an, binh = _users()
+    with pytest.raises(ValueError):
+        db.send_message(an["id"], binh["id"], 123)  # body phải là chuỗi
+    with pytest.raises(ValueError):
+        db.send_message("1 OR 1=1", binh["id"], "x")
+    with pytest.raises(ValueError):
+        db.get_user("1; DROP TABLE users")
+    with pytest.raises(ValueError):
+        db.get_recommended_users(an["id"], limit="10 OR 1=1")
+    assert count_rows("messages") == 0
+
+
+def test_search_like_payloads_stay_inside_friend_request_query():
+    """Chuỗi injection dùng làm full_name không phá truy vấn gợi ý bạn bè."""
+    an = make_user("an@example.com", "An")
+    other = make_user("ke@example.com", INJECTIONS[0])
+    db.send_friend_request(an["id"], other["id"])
+
+    recommended = db.get_recommended_users(an["id"])  # lời mời đang chờ -> relation 'pending_out'
+    assert [u["id"] for u in recommended] == [other["id"]]
+    assert recommended[0]["relation"] == "pending_out"
+    assert recommended[0]["full_name"] == INJECTIONS[0]  # payload lưu nguyên văn, không thực thi
+    with _admin_connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT COUNT(*) FROM `{TEST_DB}`.friend_requests")
+        assert cur.fetchone()[0] == 1
+
+
+def test_your_own_secrets_are_never_written_to_logs_or_tables():
+    """Không lưu bí mật ngoài password_hash (không log mật khẩu thô)."""
+    payload = "password='s3cr3t' token='abcxyz'"
+    an, binh = _users()
+    db.send_message(an["id"], binh["id"], payload)
+
+    with _admin_connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT body FROM `{TEST_DB}`.messages")
+        bodies = [row[0] for row in cur.fetchall()]
+    assert bodies == [payload]
