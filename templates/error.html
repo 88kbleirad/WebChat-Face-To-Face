@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Lỗi kết nối — WebChat AI{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <h1>Không kết nối được cơ sở dữ liệu</h1>
+  <p class="warn">{{ message }}</p>
+  <ol class="help">
+    <li>Mở XAMPP → bật <strong>MySQL</strong>.</li>
+    <li>Import <code>schema.sql</code> (phpMyAdmin → Import) để tạo database <code>ai_chat_personal</code>.</li>
+    <li>Sao chép <code>.env.example</code> thành <code>.env</code> và kiểm tra <code>DB_USER</code> / <code>DB_PASSWORD</code>.</li>
+  </ol>
+  <p><a href="{{ url_for('chat_page') }}">Thử lại</a></p>
+</section>
+{% endblock %}

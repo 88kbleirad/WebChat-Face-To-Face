@@ -265,6 +265,41 @@ def log_api_usage(
         conn.commit()
 
 
+def fetch_conversations(session_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+    """Đọc hội thoại của một phiên, sắp xếp cũ → mới (để hiển thị lại trang chat).
+
+    Args:
+        session_id: Mã phiên hội thoại (tối đa 64 ký tự).
+        limit: Chỉ lấy N tin nhắn MỚI NHẤT (None = lấy hết). Kết quả vẫn trả về
+            theo thứ tự cũ → mới để hiển thị/nuôi mô hình đúng mạch hội thoại.
+
+    Returns:
+        Danh sách dict với các khoá: id, role, message, created_at.
+    """
+    _check_str(session_id, "session_id", MAX_SESSION_ID_LEN)
+
+    if limit is None:
+        query = (
+            "SELECT id, role, message, created_at FROM conversations "
+            "WHERE session_id = %s ORDER BY created_at ASC, id ASC"
+        )
+        params: tuple[Any, ...] = (session_id,)
+    else:
+        limit = _check_non_negative_int(limit, "limit")
+        # Lấy N dòng mới nhất trong subquery rồi đảo lại thành cũ → mới
+        query = (
+            "SELECT * FROM ("
+            " SELECT id, role, message, created_at FROM conversations "
+            " WHERE session_id = %s ORDER BY created_at DESC, id DESC LIMIT %s"
+            ") AS recent ORDER BY created_at ASC, id ASC"
+        )
+        params = (session_id, limit)
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(query, params)
+        return list(cursor.fetchall() or [])
+
+
 def _day_start(value: str | date | datetime) -> datetime:
     """Chuẩn hóa start_date/end_date (str 'YYYY-MM-DD' hoặc date) về 00:00:00."""
     if isinstance(value, datetime):

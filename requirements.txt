@@ -1,4 +1,5 @@
-streamlit
+flask
+requests
 mysql-connector-python
 pandas
 matplotlib

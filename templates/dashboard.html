@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — WebChat AI{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <h1>Dashboard giám sát</h1>
+  <form class="filters" method="get">
+    <label>Từ ngày <input type="date" name="start_date" value="{{ start }}"></label>
+    <label>Đến ngày <input type="date" name="end_date" value="{{ end }}"></label>
+    <button type="submit">Lọc</button>
+  </form>
+  {% if date_error %}<p class="warn">Ngày không hợp lệ ({{ date_error }}) — đang hiển thị 7 ngày gần nhất.</p>{% endif %}
+
+  <div class="cards">
+    <div class="card"><span class="k">Lượt gọi API</span><span class="v">{{ summary.total_requests }}</span></div>
+    <div class="card"><span class="k">Thành công / Lỗi</span><span class="v">{{ summary.success_requests }} / {{ summary.error_requests }}</span></div>
+    <div class="card"><span class="k">Tổng token</span><span class="v">{{ "{:,}".format(summary.total_tokens) }}</span></div>
+    <div class="card"><span class="k">Độ trễ TB</span><span class="v">{{ summary.avg_latency_ms }} ms</span></div>
+    <div class="card"><span class="k">Băng thông</span><span class="v">{{ (summary.total_bytes / 1024) | round(1) }} KB</span></div>
+  </div>
+</section>
+
+{% if not has_data %}
+  <section class="panel"><p class="empty">Khoảng ngày này chưa có dữ liệu trong bảng <code>api_logs</code>.</p></section>
+{% else %}
+  <section class="panel charts">
+    {% if charts.tokens %}
+      <figure><figcaption>Token theo ngày</figcaption>
+        <img alt="Biểu đồ token theo ngày" src="data:image/png;base64,{{ charts.tokens }}"></figure>
+    {% endif %}
+    {% if charts.latency %}
+      <figure><figcaption>Độ trễ trung bình theo model</figcaption>
+        <img alt="Biểu đồ độ trễ theo model" src="data:image/png;base64,{{ charts.latency }}"></figure>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <table>
+      <thead>
+        <tr><th>Thời gian</th><th>Provider</th><th>Model</th><th>Token</th><th>Độ trễ (ms)</th><th>Kích thước (KB)</th><th>Trạng thái</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr class="{{ 'row-error' if row.status == 'error' else '' }}">
+            <td>{{ row.created_at }}</td>
+            <td>{{ row.provider }}</td>
+            <td>{{ row.model_name }}</td>
+            <td>{{ row.total_tokens }}</td>
+            <td>{{ row.latency_ms }}</td>
+            <td>{{ row.size_kb }}</td>
+            <td>{{ row.status }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endif %}
+{% endblock %}

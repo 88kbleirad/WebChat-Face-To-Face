@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Chat — WebChat AI{% endblock %}
+
+{% block content %}
+<section class="panel chat">
+  <div class="chat-head">
+    <h1>Cuộc trò chuyện</h1>
+    <div class="chat-head-right">
+      <code>session: {{ session_id[:12] }}…</code>
+      <button id="new-session" type="button" class="ghost">Cuộc trò chuyện mới</button>
+    </div>
+  </div>
+
+  <div id="messages" class="messages">
+    {% for row in history %}
+      <div class="msg {{ 'msg-user' if row['role'] == 'user' else 'msg-assistant' }}">
+        <div class="who">{{ 'Bạn' if row['role'] == 'user' else ('Hệ thống' if row['role'] == 'system' else 'AI') }}</div>
+        <div class="text">{{ row['message'] }}</div>
+      </div>
+    {% endfor %}
+    {% if not history %}
+      <p class="empty">Chưa có tin nhắn nào. Hãy bắt đầu trò chuyện.</p>
+    {% endif %}
+  </div>
+
+  <form id="chat-form" class="composer">
+    <textarea id="chat-input" rows="2" placeholder="Nhập tin nhắn… (Enter để gửi, Shift+Enter xuống dòng)" required></textarea>
+    <button id="send-btn" type="submit">Gửi</button>
+  </form>
+  <p class="hint">Mọi tin nhắn và số liệu token/độ trễ/băng thông đều được ghi vào MySQL.</p>
+</section>
+
+<script>
+const form = document.getElementById('chat-form');
+const input = document.getElementById('chat-input');
+const list = document.getElementById('messages');
+const sendBtn = document.getElementById('send-btn');
+
+function addMessage(kind, who, text, meta) {
+  const empty = list.querySelector('.empty');
+  if (empty) empty.remove();
+  const box = document.createElement('div');
+  box.className = 'msg ' + (kind === 'user' ? 'msg-user' : kind === 'error' ? 'msg-error' : 'msg-assistant');
+  const head = document.createElement('div');
+  head.className = 'who';
+  head.textContent = who;
+  const body = document.createElement('div');
+  body.className = 'text';
+  body.textContent = text;          // textContent: không render HTML -> chống XSS
+  box.append(head, body);
+  if (meta) {
+    const info = document.createElement('div');
+    info.className = 'meta';
+    info.textContent = meta;
+    box.append(info);
+  }
+  list.append(box);
+  list.scrollTop = list.scrollHeight;
+}
+
+function usageText(u) {
+  if (!u) return '';
+  return `${u.provider}/${u.model} · ${u.total_tokens} token · ${u.latency_ms} ms · `
+       + `${((u.request_size_bytes + u.response_size_bytes) / 1024).toFixed(1)} KB`;
+}
+
+async function send() {
+  const message = input.value.trim();
+  if (!message) return;
+  addMessage('user', 'Bạn', message);
+  input.value = '';
+  input.focus();
+  sendBtn.disabled = true;
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.status === 'success') {
+      addMessage('assistant', 'AI', data.reply, usageText(data.usage));
+    } else {
+      addMessage('error', 'Lỗi', data.error || `HTTP ${res.status}`, usageText(data.usage));
+    }
+  } catch (err) {
+    addMessage('error', 'Lỗi', 'Không gọi được server: ' + err.message);
+  } finally {
+    sendBtn.disabled = false;
+    input.focus();
+  }
+}
+
+form.addEventListener('submit', (e) => { e.preventDefault(); send(); });
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+document.getElementById('new-session').addEventListener('click', async () => {
+  await fetch('/api/session', {method: 'POST'});
+  list.innerHTML = '<p class="empty">Đã mở cuộc trò chuyện mới. Hãy bắt đầu trò chuyện.</p>';
+});
+</script>
+{% endblock %}
