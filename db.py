@@ -1,12 +1,16 @@
-"""Tầng database cho ứng dụng AI Chat Monitor.
+"""Tầng database cho WebChat.
 
-Chịu trách nhiệm kết nối MySQL và ghi/đọc dữ liệu
-hội thoại (conversations) và log sử dụng API (api_logs).
+Chịu trách nhiệm kết nối MySQL và ghi/đọc dữ liệu của ứng dụng:
+- người dùng (``users``),
+- lời mời kết bạn (``friend_requests``),
+- tin nhắn giữa hai người (``messages``),
+- số liệu thống kê cho dashboard quản trị.
 """
 from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
@@ -35,16 +39,39 @@ DB_CONFIG_DEFAULTS: dict[str, Any] = {
     "port": 3306,
     "user": "root",
     "password": "",
-    "database": "ai_chat_personal",
+    "database": "webchat_db",
 }
 
 # Giới hạn lấy đúng theo schema.sql (kiểm tra trước khi ghi để báo lỗi rõ ràng)
+MAX_EMAIL_LEN = 190  # VARCHAR(190) — 190 ký tự utf8mb4 vừa giới hạn index 767 byte
+MAX_PASSWORD_HASH_LEN = 255  # VARCHAR(255)
+MAX_NAME_LEN = 120  # VARCHAR(120)
+MAX_LOCATION_LEN = 120  # VARCHAR(120)
+MAX_LANGUAGE_LEN = 40  # VARCHAR(40)
+MAX_PROFILE_PIC_LEN = 255  # VARCHAR(255)
 MAX_TEXT_BYTES = 65535  # cột TEXT
-MAX_SESSION_ID_LEN = 64  # VARCHAR(64)
-MAX_PROVIDER_LEN = 32  # VARCHAR(32)
-MAX_MODEL_NAME_LEN = 64  # VARCHAR(64)
-VALID_ROLES = ("user", "assistant", "system")
-VALID_STATUSES = ("success", "error")
+
+PASSWORD_MIN_LEN = 6
+PASSWORD_MAX_LEN = 128
+
+VALID_REQUEST_STATUSES = ("pending", "accepted", "rejected")
+
+# Kiểm tra email ở mức cơ bản: có phần trước @, tên miền và dấu chấm
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# Các cột công khai của users (không bao giờ trả password_hash ra ngoài)
+USER_FIELDS = (
+    "id",
+    "full_name",
+    "bio",
+    "location",
+    "native_language",
+    "learning_language",
+    "profile_pic",
+    "is_onboarded",
+    "created_at",
+    "last_seen_at",
+)
 
 
 class DatabaseConnectionError(Exception):
@@ -100,7 +127,6 @@ def get_connection() -> MySQLConnectionAbstract:
     """
     config = _db_config()
     try:
-        # connect() có thể trả về PooledMySQLConnection khi dùng pooling
         connection = mysql.connector.connect(**config)
         return cast(MySQLConnectionAbstract, connection)
     except Error as e:
@@ -121,15 +147,9 @@ def connection_scope() -> Iterator[MySQLConnectionAbstract]:
         connection.close()
 
 
-def _check_choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
-    """Kiểm tra giá trị thuộc tập cho phép."""
-    if not isinstance(value, str) or value not in allowed:
-        raise ValueError(
-            f"{name} không hợp lệ: {value!r}. Chỉ nhận: {', '.join(allowed)}."
-        )
-    return value
-
-
+# --------------------------------------------------------------------------- #
+# Kiểm tra dữ liệu đầu vào
+# --------------------------------------------------------------------------- #
 def _check_str(value: Any, name: str, max_len: int, allow_empty: bool = False) -> str:
     """Kiểm tra chuỗi có độ dài nằm trong giới hạn cột."""
     # ValueError (không phải TypeError) là hợp đồng lỗi dữ liệu của module này
@@ -142,6 +162,20 @@ def _check_str(value: Any, name: str, max_len: int, allow_empty: bool = False) -
     return value
 
 
+def _check_optional_str(value: Any, name: str, max_len: int) -> str | None:
+    """Như _check_str nhưng cho phép None hoặc chuỗi rỗng (lưu thành NULL)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")  # noqa: TRY004
+    value = value.strip()
+    if value == "":
+        return None
+    if len(value) > max_len:
+        raise ValueError(f"{name} tối đa {max_len} ký tự, nhận {len(value)} ký tự.")
+    return value
+
+
 def _check_text(value: Any, name: str) -> str:
     """Kiểm tra chuỗi không vượt giới hạn byte của cột TEXT (65.535 byte)."""
     # ValueError (không phải TypeError) là hợp đồng lỗi dữ liệu của module này
@@ -149,18 +183,49 @@ def _check_text(value: Any, name: str) -> str:
         raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")  # noqa: TRY004
     size = len(value.encode("utf-8"))
     if size > MAX_TEXT_BYTES:
-        raise ValueError(
-            f"{name} tối đa {MAX_TEXT_BYTES} byte (cột TEXT), nhận {size} byte."
-        )
+        raise ValueError(f"{name} tối đa {MAX_TEXT_BYTES} byte (cột TEXT), nhận {size} byte.")
     return value
+
+
+def _check_optional_text(value: Any, name: str) -> str | None:
+    """Như _check_text nhưng cho phép None/rỗng (lưu thành NULL)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")  # noqa: TRY004
+    value = value.strip()
+    if value == "":
+        return None
+    return _check_text(value, name)
+
+
+def _check_email(value: Any) -> str:
+    """Kiểm tra email hợp lệ và trả về dạng chữ thường."""
+    email = _check_str(value, "email", MAX_EMAIL_LEN).strip().lower()
+    if not EMAIL_RE.match(email):
+        raise ValueError(f"Email không hợp lệ: {value!r}.")
+    return email
+
+
+def _check_positive_int(value: Any, name: str) -> int:
+    """Kiểm tra số nguyên dương (dùng cho id người dùng / id lời mời)."""
+    result = _check_non_negative_int(value, name)
+    if result == 0:
+        raise ValueError(f"{name} phải là số nguyên dương (nhận {value!r}).")
+    return result
 
 
 def _check_non_negative_int(value: Any, name: str) -> int:
     """Kiểm tra số nguyên không âm; sai thì báo lỗi tiếng Việt."""
     if value is None:
         raise ValueError(f"{name} không được để trống (None).")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         raise ValueError(f"{name} phải là số, nhận {type(value).__name__}.")  # noqa: TRY004
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.lstrip("+").isdigit():
+            raise ValueError(f"{name} phải là số nguyên, nhận {value!r}.")
+        value = int(text)
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError(f"{name} phải là số hữu hạn, nhận {value}.")
@@ -170,136 +235,766 @@ def _check_non_negative_int(value: Any, name: str) -> int:
     return value
 
 
-def log_chat(session_id: str, role: str, message: str) -> None:
-    """Ghi một tin nhắn hội thoại vào bảng conversations.
+def _check_choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
+    """Kiểm tra giá trị thuộc tập cho phép."""
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"{name} không hợp lệ: {value!r}. Chỉ nhận: {', '.join(allowed)}.")
+    return value
+
+
+def _check_pair(first: Any, second: Any) -> tuple[int, int]:
+    """Kiểm tra hai id người dùng khác nhau, trả về (a, b) với a < b."""
+    a = _check_positive_int(first, "user_id")
+    b = _check_positive_int(second, "other_id")
+    if a == b:
+        raise ValueError("Không thể thao tác với chính mình.")
+    return (a, b) if a < b else (b, a)
+
+
+def _select_user_fields(alias: str = "u") -> str:
+    """Danh sách cột công khai của users, có tiền tố bảng (VD: ``u.id``)."""
+    return ", ".join(f"{alias}.{field}" for field in USER_FIELDS)
+
+
+# --------------------------------------------------------------------------- #
+# Người dùng
+# --------------------------------------------------------------------------- #
+def create_user(email: str, password_hash: str, full_name: str) -> int:
+    """Tạo tài khoản mới, trả về id vừa tạo.
 
     Args:
-        session_id: Mã phiên hội thoại (tối đa 64 ký tự).
-        role: 'user', 'assistant' hoặc 'system'.
-        message: Nội dung tin nhắn (rỗng được, tối đa 65.535 byte).
+        email: Email đăng nhập (duy nhất, không phân biệt hoa/thường).
+        password_hash: Chuỗi đã băm (app.py băm bằng werkzeug, DB chỉ lưu).
+        full_name: Họ tên hiển thị.
+
+    Raises:
+        ValueError: Email trùng hoặc dữ liệu không hợp lệ.
     """
-    _check_str(session_id, "session_id", MAX_SESSION_ID_LEN)
-    _check_choice(role, "role", VALID_ROLES)
-    _check_text(message, "message")
+    email = _check_email(email)
+    _check_str(password_hash, "password_hash", MAX_PASSWORD_HASH_LEN)
+    full_name = _check_str(full_name, "full_name", MAX_NAME_LEN).strip()
+    if not full_name:
+        raise ValueError("full_name không được để rỗng.")
 
     with connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO conversations (session_id, role, message)
-            VALUES (%s, %s, %s)
-            """,
-            (session_id, role, message),
-        )
-        conn.commit()
-
-
-def log_api_usage(
-    session_id: str,
-    provider: str,
-    model_name: str,
-    prompt_tokens: int,
-    completion_tokens: int,
-    latency_ms: int,
-    request_size_bytes: int,
-    response_size_bytes: int,
-    status: str = "success",
-    error_message: str | None = None,
-) -> None:
-    """Ghi log sử dụng API LLM vào bảng api_logs.
-
-    total_tokens được tự động tính = prompt_tokens + completion_tokens.
-    Mọi số liệu phải là số không âm; None hoặc số âm bị từ chối bằng ValueError.
-
-    Args:
-        session_id: Mã phiên hội thoại (tối đa 64 ký tự).
-        provider: Nhà cung cấp model (VD: 'openai', 'gemini'), tối đa 32 ký tự.
-        model_name: Tên model (VD: 'gpt-4o-mini'), tối đa 64 ký tự.
-        prompt_tokens: Số token phần prompt.
-        completion_tokens: Số token phần sinh.
-        latency_ms: Thời gian phản hồi (miligiây).
-        request_size_bytes: Kích thước request (byte).
-        response_size_bytes: Kích thước response (byte).
-        status: 'success' hoặc 'error'.
-        error_message: Thông báo lỗi (tối đa 65.535 byte), thường dùng khi status='error'.
-    """
-    _check_str(session_id, "session_id", MAX_SESSION_ID_LEN)
-    _check_str(provider, "provider", MAX_PROVIDER_LEN)
-    _check_str(model_name, "model_name", MAX_MODEL_NAME_LEN)
-    _check_choice(status, "status", VALID_STATUSES)
-
-    prompt = _check_non_negative_int(prompt_tokens, "prompt_tokens")
-    completion = _check_non_negative_int(completion_tokens, "completion_tokens")
-    latency = _check_non_negative_int(latency_ms, "latency_ms")
-    req_bytes = _check_non_negative_int(request_size_bytes, "request_size_bytes")
-    resp_bytes = _check_non_negative_int(response_size_bytes, "response_size_bytes")
-
-    if error_message is not None:
-        _check_text(error_message, "error_message")
-
-    total_tokens = prompt + completion
-    with connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO api_logs (
-                session_id, provider, model_name,
-                prompt_tokens, completion_tokens, total_tokens,
-                latency_ms, request_size_bytes, response_size_bytes,
-                status, error_message
+        try:
+            cursor.execute(
+                "INSERT INTO users (email, password_hash, full_name) VALUES (%s, %s, %s)",
+                (email, password_hash, full_name),
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        except Error as e:
+            if e.errno == 1062:  # ER_DUP_ENTRY
+                raise ValueError(f"Email {email!r} đã được đăng ký.") from e
+            raise
+        conn.commit()
+        return int(cursor.lastrowid or 0)
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    """Đọc người dùng theo email (kèm password_hash để kiểm tra mật khẩu).
+
+    Returns:
+        dict hoặc None nếu không có ai với email đó.
+    """
+    email = _check_email(email)
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"SELECT {_select_user_fields()}, u.password_hash, u.email FROM users u WHERE u.email = %s",
+            (email,),
+        )
+        return cast("dict[str, Any] | None", cursor.fetchone())
+
+
+def get_user(user_id: int) -> dict[str, Any] | None:
+    """Đọc người dùng theo id (không kèm password_hash)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(f"SELECT {_select_user_fields()} FROM users u WHERE u.id = %s", (user_id,))
+        return cast("dict[str, Any] | None", cursor.fetchone())
+
+
+def get_password_hash(user_id: int) -> str | None:
+    """Đọc hash mật khẩu của một người dùng (dùng khi đổi mật khẩu)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,))
+        row = cursor.fetchone()
+    return str(row[0]) if row else None
+
+
+def save_onboarding(
+    user_id: int,
+    full_name: str,
+    bio: str | None = None,
+    location: str | None = None,
+    native_language: str | None = None,
+    learning_language: str | None = None,
+    profile_pic: str | None = None,
+) -> None:
+    """Lưu hồ sơ và bật cờ is_onboarded (dùng cho cả onboarding và sửa hồ sơ)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    full_name = _check_str(full_name, "full_name", MAX_NAME_LEN).strip()
+    if not full_name:
+        raise ValueError("full_name không được để rỗng.")
+    bio = _check_optional_text(bio, "bio")
+    location = _check_optional_str(location, "location", MAX_LOCATION_LEN)
+    native_language = _check_optional_str(native_language, "native_language", MAX_LANGUAGE_LEN)
+    learning_language = _check_optional_str(learning_language, "learning_language", MAX_LANGUAGE_LEN)
+    profile_pic = _check_optional_str(profile_pic, "profile_pic", MAX_PROFILE_PIC_LEN)
+
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE users
+               SET full_name = %s,
+                   bio = %s,
+                   location = %s,
+                   native_language = %s,
+                   learning_language = %s,
+                   profile_pic = %s,
+                   is_onboarded = 1
+             WHERE id = %s
             """,
             (
-                session_id,
-                provider,
-                model_name,
-                prompt,
-                completion,
-                total_tokens,
-                latency,
-                req_bytes,
-                resp_bytes,
-                status,
-                error_message,
+                full_name,
+                bio,
+                location,
+                native_language,
+                learning_language,
+                profile_pic,
+                user_id,
             ),
         )
         conn.commit()
+        if cursor.rowcount == 0:
+            raise ValueError(f"Không tìm thấy người dùng id={user_id}.")
 
 
-def fetch_conversations(session_id: str, limit: int | None = None) -> list[dict[str, Any]]:
-    """Đọc hội thoại của một phiên, sắp xếp cũ → mới (để hiển thị lại trang chat).
+def touch_last_seen(user_id: int) -> None:
+    """Cập nhật thời điểm hoạt động gần nhất (dùng để hiện trạng thái online)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("UPDATE users SET last_seen_at = NOW() WHERE id = %s", (user_id,))
+        conn.commit()
 
-    Args:
-        session_id: Mã phiên hội thoại (tối đa 64 ký tự).
-        limit: Chỉ lấy N tin nhắn MỚI NHẤT (None = lấy hết). Kết quả vẫn trả về
-            theo thứ tự cũ → mới để hiển thị/nuôi mô hình đúng mạch hội thoại.
 
-    Returns:
-        Danh sách dict với các khoá: id, role, message, created_at.
+# --------------------------------------------------------------------------- #
+# Lời mời kết bạn / bạn bè
+# --------------------------------------------------------------------------- #
+def get_friend_request_between(user_id: int, other_id: int) -> dict[str, Any] | None:
+    """Đọc lời mời kết bạn giữa hai người (bất kể ai là người gửi)."""
+    a, b = _check_pair(user_id, other_id)
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT id, sender_id, recipient_id, status, created_at, responded_at
+              FROM friend_requests
+             WHERE (sender_id = %s AND recipient_id = %s)
+                OR (sender_id = %s AND recipient_id = %s)
+             LIMIT 1
+            """,
+            (a, b, b, a),
+        )
+        return cast("dict[str, Any] | None", cursor.fetchone())
+
+
+def send_friend_request(sender_id: int, recipient_id: int) -> int:
+    """Gửi lời mời kết bạn, trả về id của lời mời.
+
+    Mỗi cặp người dùng chỉ có một dòng: nếu trước đó đã có lời mời bị từ chối,
+    dòng đó được đặt lại thành 'pending' theo chiều mới.
+
+    Raises:
+        ValueError: Tự gửi cho mình, người nhận không tồn tại,
+            đã là bạn bè, hoặc đang có lời mời chờ.
     """
-    _check_str(session_id, "session_id", MAX_SESSION_ID_LEN)
-
-    if limit is None:
-        query = (
-            "SELECT id, role, message, created_at FROM conversations "
-            "WHERE session_id = %s ORDER BY created_at ASC, id ASC"
-        )
-        params: tuple[Any, ...] = (session_id,)
-    else:
-        limit = _check_non_negative_int(limit, "limit")
-        # Lấy N dòng mới nhất trong subquery rồi đảo lại thành cũ → mới
-        query = (
-            "SELECT * FROM ("
-            " SELECT id, role, message, created_at FROM conversations "
-            " WHERE session_id = %s ORDER BY created_at DESC, id DESC LIMIT %s"
-            ") AS recent ORDER BY created_at ASC, id ASC"
-        )
-        params = (session_id, limit)
+    sender_id = _check_positive_int(sender_id, "sender_id")
+    recipient_id = _check_positive_int(recipient_id, "recipient_id")
+    if sender_id == recipient_id:
+        raise ValueError("Không thể tự gửi lời mời kết bạn cho chính mình.")
 
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
-        cursor.execute(query, params)
+        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
+        if cursor.fetchone() is None:
+            raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
+
+        cursor.execute(
+            """
+            SELECT id, status FROM friend_requests
+             WHERE (sender_id = %s AND recipient_id = %s)
+                OR (sender_id = %s AND recipient_id = %s)
+             LIMIT 1
+            """,
+            (sender_id, recipient_id, recipient_id, sender_id),
+        )
+        existing = cursor.fetchone()
+
+        if existing is None:
+            cursor.execute(
+                "INSERT INTO friend_requests (sender_id, recipient_id) VALUES (%s, %s)",
+                (sender_id, recipient_id),
+            )
+            request_id = int(cursor.lastrowid or 0)
+        else:
+            if existing["status"] == "accepted":
+                raise ValueError("Hai người đã là bạn bè.")
+            if existing["status"] == "pending":
+                raise ValueError("Đã có lời mời kết bạn đang chờ xử lý.")
+            # Lời mời cũ đã bị từ chối -> gửi lại (đổi chiều theo người gửi mới)
+            cursor.execute(
+                """
+                UPDATE friend_requests
+                   SET sender_id = %s, recipient_id = %s, status = 'pending',
+                       created_at = NOW(), responded_at = NULL
+                 WHERE id = %s
+                """,
+                (sender_id, recipient_id, existing["id"]),
+            )
+            request_id = int(existing["id"])
+
+        conn.commit()
+    return request_id
+
+
+def _respond_to_request(user_id: int, request_id: int, status: str) -> bool:
+    """Người nhận đổi trạng thái lời mời; trả về True nếu có dòng được cập nhật."""
+    user_id = _check_positive_int(user_id, "user_id")
+    request_id = _check_positive_int(request_id, "request_id")
+    status = _check_choice(status, "status", VALID_REQUEST_STATUSES)
+    if status == "pending":
+        raise ValueError("Không thể đặt lại trạng thái 'pending' bằng hàm này.")
+
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE friend_requests
+               SET status = %s, responded_at = NOW()
+             WHERE id = %s AND recipient_id = %s AND status = 'pending'
+            """,
+            (status, request_id, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+def accept_friend_request(user_id: int, request_id: int) -> bool:
+    """Chấp nhận lời mời (chỉ người nhận, chỉ khi đang 'pending')."""
+    return _respond_to_request(user_id, request_id, "accepted")
+
+
+def reject_friend_request(user_id: int, request_id: int) -> bool:
+    """Từ chối lời mời (chỉ người nhận, chỉ khi đang 'pending')."""
+    return _respond_to_request(user_id, request_id, "rejected")
+
+
+def get_friends(user_id: int) -> list[dict[str, Any]]:
+    """Danh sách bạn bè (đã 'accepted') kèm số tin nhắn chưa đọc, sắp theo tên."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_select_user_fields()},
+                   (SELECT COUNT(*)
+                      FROM messages m
+                      LEFT JOIN chat_states cs
+                             ON cs.user_id = %(me)s AND cs.peer_id = u.id
+                     WHERE m.user_a_id = LEAST(%(me)s, u.id)
+                       AND m.user_b_id = GREATEST(%(me)s, u.id)
+                       AND m.sender_id = u.id
+                       AND m.deleted_at IS NULL
+                       AND m.id > COALESCE(cs.last_read_message_id, 0)) AS unread
+              FROM friend_requests fr
+              JOIN users u
+                ON u.id = CASE WHEN fr.sender_id = %(me)s THEN fr.recipient_id ELSE fr.sender_id END
+             WHERE fr.status = 'accepted'
+               AND (fr.sender_id = %(me)s OR fr.recipient_id = %(me)s)
+             ORDER BY u.full_name, u.id
+            """,
+            {"me": user_id},
+        )
         return list(cursor.fetchall() or [])
 
 
+def get_incoming_requests(user_id: int) -> list[dict[str, Any]]:
+    """Lời mời đang chờ mà mình là người nhận (kèm thông tin người gửi)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT fr.id AS request_id, fr.created_at AS requested_at,
+                   {_select_user_fields()}
+              FROM friend_requests fr
+              JOIN users u ON u.id = fr.sender_id
+             WHERE fr.recipient_id = %s AND fr.status = 'pending'
+             ORDER BY fr.created_at DESC, fr.id DESC
+            """,
+            (user_id,),
+        )
+        return list(cursor.fetchall() or [])
+
+
+def get_outgoing_requests(user_id: int) -> list[dict[str, Any]]:
+    """Lời mời đang chờ mà mình đã gửi (kèm thông tin người nhận)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT fr.id AS request_id, fr.created_at AS requested_at,
+                   {_select_user_fields()}
+              FROM friend_requests fr
+              JOIN users u ON u.id = fr.recipient_id
+             WHERE fr.sender_id = %s AND fr.status = 'pending'
+             ORDER BY fr.created_at DESC, fr.id DESC
+            """,
+            (user_id,),
+        )
+        return list(cursor.fetchall() or [])
+
+
+def get_accepted_requests(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
+    """Lời mời mình đã gửi và được chấp nhận (thông báo "đã chấp nhận lời mời")."""
+    user_id = _check_positive_int(user_id, "user_id")
+    limit = _check_non_negative_int(limit, "limit")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT fr.id AS request_id, fr.responded_at AS accepted_at,
+                   {_select_user_fields()}
+              FROM friend_requests fr
+              JOIN users u ON u.id = fr.recipient_id
+             WHERE fr.sender_id = %s AND fr.status = 'accepted'
+             ORDER BY fr.responded_at DESC, fr.id DESC
+             LIMIT %s
+            """,
+            (user_id, limit),
+        )
+        return list(cursor.fetchall() or [])
+
+
+def count_pending_requests(user_id: int) -> int:
+    """Số lời mời kết bạn đang chờ mình xử lý (dùng cho badge trên navbar)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT COUNT(*) FROM friend_requests WHERE recipient_id = %s AND status = 'pending'",
+            (user_id,),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def remove_friend(user_id: int, peer_id: int) -> bool:
+    """Huỷ kết bạn (xoá dòng 'accepted'); tin nhắn cũ vẫn còn trong DB."""
+    a, b = _check_pair(user_id, peer_id)
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            DELETE FROM friend_requests
+             WHERE status = 'accepted'
+               AND ((sender_id = %s AND recipient_id = %s)
+                 OR (sender_id = %s AND recipient_id = %s))
+            """,
+            (a, b, b, a),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+def update_password(user_id: int, password_hash: str) -> None:
+    """Đổi hash mật khẩu (app.py kiểm tra mật khẩu cũ và băm mật khẩu mới)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    _check_str(password_hash, "password_hash", MAX_PASSWORD_HASH_LEN)
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE users SET password_hash = %s WHERE id = %s",
+            (password_hash, user_id),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise ValueError(f"Không tìm thấy người dùng id={user_id}.")
+
+
+def get_friend_ids(user_id: int) -> set[int]:
+    """Tập id của bạn bè (để kiểm tra nhanh quyền nhắn tin)."""
+    return {int(friend["id"]) for friend in get_friends(user_id)}
+
+
+def get_recommended_users(user_id: int, limit: int = 12) -> list[dict[str, Any]]:
+    """Gợi ý người học mới, kèm trạng thái quan hệ để hiển thị nút phù hợp.
+
+    - Bỏ qua chính mình, người chưa khai báo hồ sơ và người đã là bạn bè.
+    - Người đang có lời mời chờ được xếp lên đầu (``relation`` = ``pending_out``
+      nếu mình đã mời, ``pending_in`` nếu họ mời mình).
+    - Ưu tiên khớp ngôn ngữ: họ đang học ngôn ngữ bản xứ của mình, hoặc ngược lại.
+
+    Returns:
+        Danh sách dict gồm hồ sơ công khai + ``language_match`` (1/0/NULL)
+        và ``relation`` (None / 'pending_out' / 'pending_in' / 'rejected').
+    """
+    user_id = _check_positive_int(user_id, "user_id")
+    limit = _check_non_negative_int(limit, "limit")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT u.id, u.full_name, u.bio, u.location, u.profile_pic,
+                   u.native_language, u.learning_language,
+                   (u.native_language = me.learning_language
+                    OR u.learning_language = me.native_language) AS language_match,
+                   CASE
+                       WHEN fr.id IS NULL THEN NULL
+                       WHEN fr.status = 'pending' AND fr.sender_id = me.id THEN 'pending_out'
+                       WHEN fr.status = 'pending' THEN 'pending_in'
+                       ELSE fr.status
+                   END AS relation
+              FROM users u
+              JOIN users me ON me.id = %s
+              LEFT JOIN friend_requests fr
+                     ON (fr.sender_id = me.id AND fr.recipient_id = u.id)
+                     OR (fr.sender_id = u.id AND fr.recipient_id = me.id)
+             WHERE u.id <> me.id
+               AND u.is_onboarded = 1
+               AND (fr.id IS NULL OR fr.status <> 'accepted')
+             ORDER BY (fr.status = 'pending') DESC,
+                      language_match DESC,
+                      u.created_at DESC,
+                      u.id DESC
+             LIMIT %s
+            """,
+            (user_id, limit),
+        )
+        return list(cursor.fetchall() or [])
+
+
+# --------------------------------------------------------------------------- #
+# Tin nhắn
+# --------------------------------------------------------------------------- #
+def send_message(
+    sender_id: int,
+    recipient_id: int,
+    body: str,
+    reply_to_id: int | None = None,
+) -> int:
+    """Gửi tin nhắn (có thể trả lời một tin trước), trả về id vừa tạo.
+
+    Raises:
+        ValueError: Nội dung rỗng/quá dài, gửi cho chính mình, người nhận không tồn tại,
+            hoặc tin được trả lời không nằm trong chính hội thoại này.
+    """
+    sender_id = _check_positive_int(sender_id, "sender_id")
+    recipient_id = _check_positive_int(recipient_id, "recipient_id")
+    if sender_id == recipient_id:
+        raise ValueError("Không thể tự nhắn tin cho chính mình.")
+    body = _check_text(body, "body")
+    if body.strip() == "":
+        raise ValueError("Nội dung tin nhắn không được để trống.")
+    if reply_to_id is not None:
+        reply_to_id = _check_positive_int(reply_to_id, "reply_to_id")
+
+    user_a_id, user_b_id = sorted((sender_id, recipient_id))
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
+        if cursor.fetchone() is None:
+            raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
+
+        if reply_to_id is not None:
+            cursor.execute(
+                "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
+                (reply_to_id, user_a_id, user_b_id),
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
+
+        if reply_to_id is None:
+            cursor.execute(
+                """
+                INSERT INTO messages (user_a_id, user_b_id, sender_id, body)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (user_a_id, user_b_id, sender_id, body),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO messages (user_a_id, user_b_id, sender_id, body, reply_to_id)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (user_a_id, user_b_id, sender_id, body, reply_to_id),
+            )
+        conn.commit()
+        return int(cursor.lastrowid or 0)
+
+
+_MESSAGE_COLUMNS = """
+    SELECT m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id,
+           r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at
+      FROM messages m
+      LEFT JOIN messages r ON r.id = m.reply_to_id
+"""
+
+
+def _like_pattern(text: str) -> str:
+    """Bọc chuỗi tìm kiếm thành mẫu LIKE và escape % _ \\ của người dùng."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def fetch_messages(
+    user_id: int,
+    peer_id: int,
+    after_id: int = 0,
+    limit: int = 200,
+    before_id: int = 0,
+    query: str | None = None,
+) -> list[dict[str, Any]]:
+    """Đọc tin nhắn giữa hai người, cũ → mới.
+
+    Args:
+        user_id: Người đang xem.
+        peer_id: Người trò chuyện cùng.
+        after_id: Chỉ lấy tin có id lớn hơn (polling tin mới).
+        limit: Số tin nhắn tối đa.
+        before_id: Chỉ lấy tin có id nhỏ hơn (tải tin cũ hơn).
+        query: Lọc theo nội dung (tìm kiếm trong hội thoại).
+
+    Returns:
+        Danh sách tin nhắn kèm thông tin tin được trả lời (nếu có).
+    """
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    after_id = _check_non_negative_int(after_id, "after_id")
+    before_id = _check_non_negative_int(before_id, "before_id")
+    limit = _check_non_negative_int(limit, "limit")
+    if query is not None:
+        query = _check_str(query.strip(), "query", 100)
+        if query == "":
+            query = None
+
+    conditions = ["m.user_a_id = %s", "m.user_b_id = %s"]
+    params: list[Any] = [user_a_id, user_b_id]
+    if query is not None:
+        conditions.append("m.body LIKE %s")
+        params.append(_like_pattern(query))
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        if after_id:
+            sql = (
+                f"{_MESSAGE_COLUMNS} WHERE " + " AND ".join(conditions + ["m.id > %s"])
+                + " ORDER BY m.id ASC LIMIT %s"
+            )
+            cursor.execute(sql, tuple(params + [after_id, limit]))
+            return list(cursor.fetchall() or [])
+
+        if before_id:
+            conditions.append("m.id < %s")
+            params.append(before_id)
+        # Lấy N tin MỚI NHẤT (index duyệt ngược) rồi đảo lại thành cũ → mới
+        sql = f"{_MESSAGE_COLUMNS} WHERE " + " AND ".join(conditions) + " ORDER BY m.id DESC LIMIT %s"
+        cursor.execute(sql, tuple(params + [limit]))
+        return list(reversed(cursor.fetchall() or []))
+
+
+def get_message(message_id: int) -> dict[str, Any]:
+    """Đọc một tin nhắn theo id (dùng để trả JSON ngay sau khi gửi/sửa).
+
+    Raises:
+        ValueError: Không tìm thấy tin nhắn.
+    """
+    message_id = _check_positive_int(message_id, "message_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(f"{_MESSAGE_COLUMNS} WHERE m.id = %s", (message_id,))
+        row = cursor.fetchone()
+    if row is None:
+        raise ValueError(f"Không tìm thấy tin nhắn id={message_id}.")
+    return cast("dict[str, Any]", row)
+
+
+def count_messages(user_id: int, peer_id: int) -> int:
+    """Số tin nhắn còn hiển thị giữa hai người (bỏ tin đã thu hồi)."""
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT COUNT(*) FROM messages "
+            "WHERE user_a_id = %s AND user_b_id = %s AND deleted_at IS NULL",
+            (user_a_id, user_b_id),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def edit_message(user_id: int, message_id: int, body: str) -> bool:
+    """Sửa nội dung tin nhắn của chính mình; trả về True nếu có dòng được sửa."""
+    user_id = _check_positive_int(user_id, "user_id")
+    message_id = _check_positive_int(message_id, "message_id")
+    body = _check_text(body, "body")
+    if body.strip() == "":
+        raise ValueError("Nội dung tin nhắn không được để trống.")
+
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE messages
+               SET body = %s, edited_at = NOW()
+             WHERE id = %s AND sender_id = %s AND deleted_at IS NULL
+            """,
+            (body, message_id, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+def delete_message(user_id: int, message_id: int) -> bool:
+    """Thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá khỏi DB)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    message_id = _check_positive_int(message_id, "message_id")
+
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE messages
+               SET body = '', deleted_at = NOW()
+             WHERE id = %s AND sender_id = %s AND deleted_at IS NULL
+            """,
+            (message_id, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+# --------------------------------------------------------------------------- #
+# Trạng thái đã đọc / đang nhập
+# --------------------------------------------------------------------------- #
+def mark_read(user_id: int, peer_id: int) -> int:
+    """Đánh dấu đã đọc tới tin nhắn mới nhất của hội thoại, trả về mốc id đó."""
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO chat_states (user_id, peer_id, last_read_message_id, updated_at)
+            SELECT %(me)s, %(peer)s, COALESCE(MAX(id), 0), NOW()
+              FROM messages
+             WHERE user_a_id = %(a)s AND user_b_id = %(b)s
+            ON DUPLICATE KEY UPDATE
+                last_read_message_id =
+                    GREATEST(chat_states.last_read_message_id, VALUES(last_read_message_id)),
+                updated_at = NOW()
+            """,
+            {"me": user_id, "peer": peer_id, "a": user_a_id, "b": user_b_id},
+        )
+        conn.commit()
+        cursor.execute(
+            "SELECT last_read_message_id FROM chat_states WHERE user_id = %s AND peer_id = %s",
+            (user_id, peer_id),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def get_peer_last_read(user_id: int, peer_id: int) -> int:
+    """Mốc tin nhắn mà người kia đã đọc trong hội thoại (0 nếu chưa đọc gì)."""
+    _check_pair(user_id, peer_id)
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT last_read_message_id FROM chat_states WHERE user_id = %s AND peer_id = %s",
+            (peer_id, user_id),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def count_unread(user_id: int) -> int:
+    """Tổng số tin nhắn chưa đọc từ mọi người bạn (dùng cho badge trên navbar)."""
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+              FROM messages m
+              LEFT JOIN chat_states cs
+                     ON cs.user_id = %(me)s AND cs.peer_id = m.sender_id
+             WHERE (m.user_a_id = %(me)s OR m.user_b_id = %(me)s)
+               AND m.sender_id <> %(me)s
+               AND m.deleted_at IS NULL
+               AND m.id > COALESCE(cs.last_read_message_id, 0)
+            """,
+            {"me": user_id},
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
+    """Hộp thư: mỗi người bạn đã nhắn tin, tin cuối cùng và số tin chưa đọc."""
+    user_id = _check_positive_int(user_id, "user_id")
+    limit = _check_non_negative_int(limit, "limit")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT c.peer_id, u.full_name, u.profile_pic, u.native_language,
+                   u.learning_language, u.last_seen_at,
+                   m.id AS last_message_id, m.sender_id AS last_sender_id,
+                   m.body AS last_body, m.created_at AS last_at, m.deleted_at AS last_deleted_at,
+                   (SELECT COUNT(*)
+                      FROM messages m2
+                     WHERE m2.user_a_id = LEAST(%(me)s, c.peer_id)
+                       AND m2.user_b_id = GREATEST(%(me)s, c.peer_id)
+                       AND m2.sender_id <> %(me)s
+                       AND m2.deleted_at IS NULL
+                       AND m2.id > COALESCE(cs.last_read_message_id, 0)) AS unread
+              FROM (SELECT CASE WHEN user_a_id = %(me)s THEN user_b_id ELSE user_a_id END AS peer_id,
+                           MAX(id) AS last_id
+                      FROM messages
+                     WHERE user_a_id = %(me)s OR user_b_id = %(me)s
+                     GROUP BY peer_id) c
+              JOIN messages m ON m.id = c.last_id
+              JOIN users u ON u.id = c.peer_id
+              LEFT JOIN chat_states cs ON cs.user_id = %(me)s AND cs.peer_id = c.peer_id
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT %(limit)s
+            """,
+            {"me": user_id, "limit": limit},
+        )
+        return list(cursor.fetchall() or [])
+
+
+def set_typing(user_id: int, peer_id: int) -> None:
+    """Ghi nhận người dùng đang nhập tin cho một người bạn."""
+    user_id = _check_positive_int(user_id, "user_id")
+    peer_id = _check_positive_int(peer_id, "peer_id")
+    if user_id == peer_id:
+        raise ValueError("Không thể tự nhập tin cho chính mình.")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO typing_state (user_id, peer_id, typing_at)
+            VALUES (%s, %s, NOW())
+            ON DUPLICATE KEY UPDATE peer_id = VALUES(peer_id), typing_at = NOW()
+            """,
+            (user_id, peer_id),
+        )
+        conn.commit()
+
+
+def is_typing(peer_id: int, viewer_id: int, seconds: int = 6) -> bool:
+    """True nếu ``peer_id`` vừa nhập tin trong ``seconds`` giây gần đây cho ``viewer_id``."""
+    peer_id = _check_positive_int(peer_id, "peer_id")
+    viewer_id = _check_positive_int(viewer_id, "viewer_id")
+    seconds = _check_non_negative_int(seconds, "seconds")
+    if seconds <= 0:
+        raise ValueError("seconds phải lớn hơn 0.")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT 1 FROM typing_state
+             WHERE user_id = %s AND peer_id = %s
+               AND typing_at > NOW() - INTERVAL %s SECOND
+            """,
+            (peer_id, viewer_id, seconds),
+        )
+        return cursor.fetchone() is not None
+
+
+# --------------------------------------------------------------------------- #
+# Thống kê cho dashboard quản trị CSDL
+# --------------------------------------------------------------------------- #
 def _day_start(value: str | date | datetime) -> datetime:
     """Chuẩn hóa start_date/end_date (str 'YYYY-MM-DD' hoặc date) về 00:00:00."""
     if isinstance(value, datetime):
@@ -314,21 +1009,37 @@ def _day_start(value: str | date | datetime) -> datetime:
         ) from e
 
 
-def fetch_usage_data(
+def fetch_user_names(user_ids: list[int] | set[int] | tuple[int, ...]) -> dict[int, str]:
+    """Đọc nhanh ``id -> họ tên`` cho một tập id (một truy vấn IN)."""
+    ids = sorted({int(user_id) for user_id in user_ids if int(user_id) > 0})
+    if not ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(ids))
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(f"SELECT id, full_name FROM users WHERE id IN ({placeholders})", tuple(ids))
+        return {int(row[0]): row[1] for row in cursor.fetchall() or []}
+
+
+def fetch_messages_between(
     start_date: str | date | datetime | None = None,
     end_date: str | date | datetime | None = None,
 ) -> pd.DataFrame:
-    """Đọc dữ liệu từ bảng api_logs thành pandas DataFrame.
+    """Đọc tin nhắn trong khoảng ngày thành pandas DataFrame (kèm tên người gửi).
 
     Args:
         start_date: Lọc từ ngày này (YYYY-MM-DD, bao gồm cả ngày). None = không lọc.
         end_date: Lọc đến hết ngày này (YYYY-MM-DD, bao gồm cả ngày). None = không lọc.
 
     Returns:
-        DataFrame với các cột trong bảng api_logs, sắp xếp mới nhất trước.
+        DataFrame các cột: id, sender_id, sender_name, user_a_id, user_b_id,
+        body, created_at — sắp xếp mới nhất trước.
     """
-    # So sánh trực tiếp trên created_at để tận dụng index idx_api_logs_created_at
-    query = "SELECT * FROM api_logs WHERE 1=1"
+    # Không JOIN trong truy vấn này: so sánh trực tiếp trên created_at để dùng
+    # index idx_messages_created_at (JOIN sẽ khiến optimizer chọn index khác).
+    query = (
+        "SELECT id, sender_id, user_a_id, user_b_id, body, created_at FROM messages "
+        "WHERE deleted_at IS NULL"
+    )
     params: list[Any] = []
 
     if start_date is not None:
@@ -346,4 +1057,53 @@ def fetch_usage_data(
         columns = [desc[0] for desc in (cursor.description or [])]
         rows = cursor.fetchall() or []
 
-    return pd.DataFrame(rows, columns=columns)
+    df = pd.DataFrame(rows, columns=columns)
+    if not df.empty:
+        df["sender_name"] = df["sender_id"].map(fetch_user_names(df["sender_id"].tolist()))
+    return df
+
+
+def fetch_overview() -> dict[str, Any]:
+    """Các chỉ số tổng hợp của toàn hệ thống (1 truy vấn, dùng cho thẻ số liệu)."""
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM users)                                        AS total_users,
+              (SELECT COUNT(*) FROM users WHERE is_onboarded = 1)                 AS onboarded_users,
+              (SELECT COUNT(*) FROM friend_requests)                              AS total_requests,
+              (SELECT COUNT(*) FROM friend_requests WHERE status = 'pending')     AS pending_requests,
+              (SELECT COUNT(*) FROM friend_requests WHERE status = 'accepted')    AS accepted_requests,
+              (SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL)            AS total_messages,
+              (SELECT COUNT(*) FROM messages WHERE deleted_at IS NOT NULL)        AS recalled_messages,
+              (SELECT COUNT(DISTINCT sender_id) FROM messages
+                WHERE deleted_at IS NULL)                                         AS active_senders,
+              (SELECT COUNT(*) FROM messages
+                WHERE deleted_at IS NULL
+                  AND created_at >= NOW() - INTERVAL 7 DAY)                       AS messages_7d,
+              (SELECT COALESCE(ROUND(AVG(c), 1), 0) FROM (
+                    SELECT COUNT(*) AS c FROM messages
+                     WHERE deleted_at IS NULL
+                     GROUP BY user_a_id, user_b_id
+               ) AS per_pair)                                                     AS avg_messages_per_pair
+            """
+        )
+        row = cursor.fetchone() or {}
+    return dict(row)
+
+
+def fetch_table_sizes() -> list[dict[str, Any]]:
+    """Kích thước từng bảng trong database đang dùng (đọc information_schema)."""
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT table_name, table_rows, data_length, index_length
+              FROM information_schema.TABLES
+             WHERE table_schema = DATABASE()
+             ORDER BY table_name
+            """
+        )
+        rows = list(cursor.fetchall() or [])
+    for row in rows:
+        row["total_kb"] = round((int(row["data_length"] or 0) + int(row["index_length"] or 0)) / 1024, 1)
+    return rows
