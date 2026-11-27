@@ -1,11 +1,22 @@
-"""WebChat AI — đề tài: "Xây dựng WebChat AI sử dụng Flask và kết nối CSDL MySQL".
+"""WebChat — đề tài: "Xây dựng WebChat sử dụng Flask và quản trị CSDL MySQL".
 
-Điểm vào của website:
+Website nhắn tin giữa người với người (không dùng mô hình AI), dữ liệu lưu trong MySQL:
 
-- ``GET  /``             : trang chat (Flask + Jinja2).
-- ``POST /api/chat``     : API chat JSON — gọi LLM rồi ghi log vào MySQL.
-- ``POST /api/session``  : mở cuộc trò chuyện mới (xoá session_id hiện tại).
-- ``GET  /dashboard``    : thống kê token / độ trễ / băng thông từ bảng api_logs.
+- ``GET  /``                         : trang chủ — bạn bè + gợi ý người học mới.
+- ``GET/POST /signup``               : đăng ký tài khoản.
+- ``GET/POST /login``                : đăng nhập.
+- ``POST /logout``                   : đăng xuất.
+- ``GET/POST /onboarding``           : khai báo hồ sơ (bắt buộc sau khi đăng ký).
+- ``GET/POST /profile``              : xem/sửa hồ sơ.
+- ``GET  /friends``                  : danh sách bạn bè.
+- ``GET  /notifications``            : lời mời kết bạn + thông báo kết nối mới.
+- ``POST /friend-request/<user_id>`` : gửi lời mời kết bạn.
+- ``POST /friend-request/<id>/accept`` / ``reject`` : chấp nhận / từ chối lời mời.
+- ``GET  /chat/<peer_id>``           : cửa sổ chat với một người bạn.
+- ``GET  /api/messages/<peer_id>``   : JSON tin nhắn mới (polling).
+- ``POST /api/messages/<peer_id>``   : JSON gửi tin nhắn.
+- ``GET  /api/notifications/count``  : JSON số lời mời đang chờ (badge trên navbar).
+- ``GET  /dashboard``                : thống kê CSDL (người dùng, tin nhắn, kích thước bảng).
 
 Chạy: ``python app.py`` rồi mở http://127.0.0.1:5000
 """
@@ -14,8 +25,11 @@ from __future__ import annotations
 import base64
 import io
 import os
-import uuid
-from datetime import date, timedelta
+import secrets
+from datetime import date, datetime, timedelta
+from functools import wraps
+from typing import Any, Callable
+from urllib.parse import urlparse
 
 import matplotlib
 
@@ -23,118 +37,739 @@ matplotlib.use("Agg")  # vẽ biểu đồ phía server, không cần màn hình
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from flask import Flask, jsonify, render_template, request, session  # noqa: E402
+from flask import (  # noqa: E402
+    Flask,
+    flash,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from werkzeug.security import check_password_hash, generate_password_hash  # noqa: E402
 
 import db  # noqa: E402
-import llm  # noqa: E402
 
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "doi-secret-key-nay-trong-file-env")
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,  # JavaScript không đọc được cookie phiên
+    SESSION_COOKIE_SAMESITE="Lax",  # chặn gửi cookie từ site khác
+)
 
-HISTORY_LIMIT = 20  # số tin nhắn cũ gửi kèm cho mô hình
-TABLE_LIMIT = 50  # số dòng log hiển thị trên dashboard
+CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
+RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để thấy tin sửa/thu hồi)
+RECOMMEND_LIMIT = 12  # số gợi ý người học mới
+TABLE_LIMIT = 50  # số dòng tin nhắn hiển thị trên dashboard
 CHART_DAYS = 7  # khoảng ngày mặc định của dashboard
+ONLINE_WINDOW = timedelta(minutes=5)  # coi là "đang hoạt động" nếu thấy trong 5 phút
+
+# Ngôn ngữ cho ô chọn hồ sơ; cờ hiển thị bằng emoji nên không cần gọi mạng
+LANGUAGES: tuple[tuple[str, str], ...] = (
+    ("English", "🇬🇧"),
+    ("Spanish", "🇪🇸"),
+    ("French", "🇫🇷"),
+    ("German", "🇩🇪"),
+    ("Mandarin", "🇨🇳"),
+    ("Japanese", "🇯🇵"),
+    ("Korean", "🇰🇷"),
+    ("Hindi", "🇮🇳"),
+    ("Russian", "🇷🇺"),
+    ("Portuguese", "🇵🇹"),
+    ("Arabic", "🇸🇦"),
+    ("Italian", "🇮🇹"),
+    ("Turkish", "🇹🇷"),
+    ("Dutch", "🇳🇱"),
+    ("Vietnamese", "🇻🇳"),
+)
+LANGUAGE_NAMES: tuple[str, ...] = tuple(name for name, _ in LANGUAGES)
+LANGUAGE_FLAGS: dict[str, str] = {name.lower(): flag for name, flag in LANGUAGES}
+
+# Bộ giao diện cho người dùng chọn (màu tương ứng trong static/style.css)
+THEMES: tuple[dict[str, Any], ...] = (
+    {"name": "coffee", "label": "Cà phê", "colors": ["#302e2b", "#a78bfa", "#f5a97f", "#eceff4"]},
+    {"name": "light", "label": "Sáng", "colors": ["#ffffff", "#5a67d8", "#8b5cf6", "#1a202c"]},
+    {"name": "dark", "label": "Tối", "colors": ["#1f2937", "#8b5cf6", "#ec4899", "#e5e7eb"]},
+    {"name": "forest", "label": "Rừng", "colors": ["#1f1d1d", "#3ebc96", "#70c217", "#e2e8f0"]},
+    {"name": "dracula", "label": "Dracula", "colors": ["#282a36", "#ff79c6", "#bd93f9", "#f8f8f2"]},
+    {"name": "sunset", "label": "Hoàng hôn", "colors": ["#221527", "#f97316", "#fbbf24", "#f5e6d3"]},
+)
 
 
 # --------------------------------------------------------------------------- #
-# Phiên hội thoại
+# Hàm dùng chung cho template
 # --------------------------------------------------------------------------- #
-def _session_id() -> str:
-    """Trả về session_id của trình duyệt hiện tại, tạo mới nếu chưa có."""
-    if "session_id" not in session:
-        session["session_id"] = uuid.uuid4().hex  # 32 ký tự, khớp VARCHAR(64)
-    return session["session_id"]
+def _language_flag(language: Any) -> str:
+    """Emoji cờ của một ngôn ngữ (rỗng nếu chưa khai báo)."""
+    if not language:
+        return ""
+    return LANGUAGE_FLAGS.get(str(language).strip().lower(), "")
+
+
+def _initials(name: Any) -> str:
+    """Chữ cái đầu của họ tên, dùng làm avatar khi chưa có ảnh."""
+    parts = [p for p in str(name or "").split() if p]
+    if not parts:
+        return "?"
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def _is_online(user: dict[str, Any]) -> bool:
+    """True nếu người dùng vừa hoạt động trong ONLINE_WINDOW."""
+    last_seen = user.get("last_seen_at")
+    if not isinstance(last_seen, datetime):
+        return False
+    return datetime.now() - last_seen <= ONLINE_WINDOW
+
+
+def _csrf_token() -> str:
+    """Token CSRF của phiên hiện tại (tạo mới nếu chưa có)."""
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return str(token)
+
+
+def _csrf_valid() -> bool:
+    """Đối chiếu token CSRF mà form/fetch gửi lên với token trong phiên."""
+    expected = session.get("csrf_token")
+    if not expected:
+        return False
+    sent = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
+    return secrets.compare_digest(str(sent), str(expected))
+
+
+app.jinja_env.globals.update(
+    csrf_token=_csrf_token,
+    flag=_language_flag,
+    initials=_initials,
+    is_online=_is_online,
+    languages=LANGUAGE_NAMES,
+    themes=THEMES,
+)
 
 
 # --------------------------------------------------------------------------- #
-# Trang chat
+# Phiên đăng nhập & bảo vệ route
 # --------------------------------------------------------------------------- #
-@app.get("/")
-def chat_page():
-    """Trang chat; hiển thị lại các tin nhắn cũ của phiên hiện tại."""
-    session_id = _session_id()
-    history = db.fetch_conversations(session_id, limit=200)
-    return render_template("chat.html", history=history, session_id=session_id)
+@app.before_request
+def _load_current_user() -> Any:
+    """Nạp người dùng đang đăng nhập vào ``g`` và chặn CSRF với mọi POST."""
+    g.user = None
+    if request.endpoint == "static":
+        return None
+
+    user_id = session.get("user_id")
+    if user_id:
+        try:
+            g.user = db.get_user(user_id)
+        except ValueError:  # session cũ/hỏng -> coi như chưa đăng nhập
+            g.user = None
+        if g.user is None:
+            session.clear()
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and not _csrf_valid():
+        message = "Phiên làm việc đã hết hạn hoặc thiếu mã CSRF. Hãy tải lại trang và thử lại."
+        if request.path.startswith("/api/"):
+            return jsonify({"error": message}), 400
+        return render_template("error.html", message=message), 400
+    return None
 
 
-@app.post("/api/chat")
-def api_chat():
-    """Nhận tin nhắn, gọi mô hình, ghi log user/assistant và số liệu API."""
-    session_id = _session_id()
-    payload = request.get_json(silent=True) or {}
-    message = str(payload.get("message") or "").strip()
+def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
+    """Chỉ cho phép truy cập khi đã đăng nhập."""
 
-    if not message:
-        return jsonify({"error": "Tin nhắn không được để trống."}), 400
-    if len(message.encode("utf-8")) > db.MAX_TEXT_BYTES:
-        return jsonify({"error": f"Tin nhắn quá dài (tối đa {db.MAX_TEXT_BYTES} byte)."}), 400
+    @wraps(view)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if g.user is None:
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Bạn cần đăng nhập để tiếp tục."}), 401
+            if request.method == "POST":
+                flash("Hãy đăng nhập để tiếp tục.", "error")
+            return redirect(url_for("login_page"))
+        return view(*args, **kwargs)
 
-    # 1) Lấy lịch sử TRƯỚC khi ghi tin nhắn mới, tránh trùng lượt hiện tại.
-    previous = db.fetch_conversations(session_id, limit=HISTORY_LIMIT)
-    history = [{"role": row["role"], "content": row["message"]} for row in previous]
+    return wrapper
 
-    # 2) Ghi tin nhắn người dùng.
-    db.log_chat(session_id, "user", message)
 
-    # 3) Gọi mô hình (llm.generate không raise; lỗi nằm trong result.status).
-    result = llm.generate(message, history=history)
+def _require_onboarded() -> Any:
+    """Chuyển sang trang onboarding nếu người dùng chưa khai báo hồ sơ."""
+    if not g.user["is_onboarded"]:
+        return redirect(url_for("onboarding_page"))
+    return None
 
-    # 4) Ghi log sử dụng API ngay cả khi lỗi -> dashboard thấy được tỉ lệ lỗi.
-    db.log_api_usage(
-        session_id=session_id,
-        provider=result.provider,
-        model_name=result.model,
-        prompt_tokens=result.prompt_tokens,
-        completion_tokens=result.completion_tokens,
-        latency_ms=result.latency_ms,
-        request_size_bytes=result.request_bytes,
-        response_size_bytes=result.response_bytes,
-        status=result.status,
-        error_message=result.error_message,
-    )
 
-    usage = {
-        "provider": result.provider,
-        "model": result.model,
-        "prompt_tokens": result.prompt_tokens,
-        "completion_tokens": result.completion_tokens,
-        "total_tokens": result.total_tokens,
-        "latency_ms": result.latency_ms,
-        "request_size_bytes": result.request_bytes,
-        "response_size_bytes": result.response_bytes,
+def _back(default_endpoint: str) -> str:
+    """Quay lại trang trước nếu referrer cùng host (tránh open redirect)."""
+    target = request.referrer
+    if target:
+        parsed = urlparse(target)
+        if not parsed.netloc or parsed.netloc == request.host:
+            return target
+    return url_for(default_endpoint)
+
+
+def _reply_json(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Thông tin tin nhắn được trả lời (None nếu đây là tin thường)."""
+    if not row.get("reply_to_id"):
+        return None
+    return {
+        "id": int(row["reply_to_id"]),
+        "sender_id": int(row["reply_sender_id"]),
+        "body": row.get("reply_body") or "",
+        "deleted": row.get("reply_deleted_at") is not None,
     }
 
-    if result.status != "success":
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "reply": None,
-                    "error": result.error_message,
-                    "usage": usage,
-                }
-            ),
-            502,
+
+def _message_json(row: dict[str, Any]) -> dict[str, Any]:
+    """Chuyển một dòng tin nhắn thành JSON (kèm chuỗi thời gian để hiển thị)."""
+    created = row.get("created_at")
+    return {
+        "id": int(row["id"]),
+        "sender_id": int(row["sender_id"]),
+        "body": row["body"],
+        "created_at": created.isoformat(sep=" ") if hasattr(created, "isoformat") else str(created),
+        "created_at_display": created.strftime("%d/%m/%Y %H:%M")
+        if hasattr(created, "strftime")
+        else str(created),
+        "edited": row.get("edited_at") is not None,
+        "deleted": row.get("deleted_at") is not None,
+        "reply_to": _reply_json(row),
+    }
+
+
+def _profile_form(user: dict[str, Any]) -> dict[str, str]:
+    """Dữ liệu hồ sơ để đổ vào form (None -> chuỗi rỗng)."""
+    fields = (
+        "full_name",
+        "bio",
+        "location",
+        "native_language",
+        "learning_language",
+        "profile_pic",
+    )
+    return {field: str(user.get(field) or "") for field in fields}
+
+
+# --------------------------------------------------------------------------- #
+# Đăng ký / đăng nhập / đăng xuất
+# --------------------------------------------------------------------------- #
+@app.get("/signup")
+def signup_page():
+    """Form đăng ký."""
+    if g.user:
+        return redirect(url_for("home_page"))
+    return render_template("signup.html", form={})
+
+
+@app.post("/signup")
+def signup_submit():
+    """Tạo tài khoản mới rồi đưa sang trang onboarding."""
+    if g.user:
+        return redirect(url_for("home_page"))
+
+    form = {
+        "full_name": (request.form.get("full_name") or "").strip(),
+        "email": (request.form.get("email") or "").strip(),
+    }
+    password = request.form.get("password") or ""
+    password2 = request.form.get("password2") or ""
+
+    try:
+        if password != password2:
+            raise ValueError("Mật khẩu nhập lại không khớp.")
+        if len(password) < db.PASSWORD_MIN_LEN:
+            raise ValueError(f"Mật khẩu phải có ít nhất {db.PASSWORD_MIN_LEN} ký tự.")
+        if len(password) > db.PASSWORD_MAX_LEN:
+            raise ValueError(f"Mật khẩu tối đa {db.PASSWORD_MAX_LEN} ký tự.")
+        user_id = db.create_user(form["email"], generate_password_hash(password), form["full_name"])
+    except ValueError as e:
+        return render_template("signup.html", form=form, error=str(e)), 400
+
+    session.clear()
+    session["user_id"] = user_id
+    flash("Đăng ký thành công. Hãy hoàn thiện hồ sơ của bạn.", "success")
+    return redirect(url_for("onboarding_page"))
+
+
+@app.get("/login")
+def login_page():
+    """Form đăng nhập."""
+    if g.user:
+        return redirect(url_for("home_page"))
+    return render_template("login.html", form={})
+
+
+@app.post("/login")
+def login_submit():
+    """Kiểm tra email/mật khẩu và mở phiên đăng nhập."""
+    email = (request.form.get("email") or "").strip()
+    password = request.form.get("password") or ""
+
+    try:
+        user = db.get_user_by_email(email) if email else None
+    except ValueError:
+        user = None
+
+    if user is None or not check_password_hash(user["password_hash"], password):
+        flash("Email hoặc mật khẩu không đúng.", "error")
+        return render_template("login.html", form={"email": email}), 401
+
+    session.clear()
+    session["user_id"] = user["id"]
+    db.touch_last_seen(user["id"])
+    flash(f"Xin chào {user['full_name']}!", "success")
+
+    target = request.args.get("next") or request.form.get("next") or ""
+    if target.startswith("/") and not target.startswith("//"):
+        return redirect(target)
+    if user["is_onboarded"]:
+        return redirect(url_for("home_page"))
+    return redirect(url_for("onboarding_page"))
+
+
+@app.post("/logout")
+@login_required
+def logout():
+    """Đóng phiên đăng nhập."""
+    session.clear()
+    flash("Đã đăng xuất.", "success")
+    return redirect(url_for("login_page"))
+
+
+# --------------------------------------------------------------------------- #
+# Hồ sơ (onboarding & sửa hồ sơ)
+# --------------------------------------------------------------------------- #
+def _save_profile(template: str, mode: str, redirect_to: str) -> Any:
+    """Đọc form hồ sơ, kiểm tra và lưu; lỗi thì hiện lại form."""
+    form = {
+        "full_name": (request.form.get("full_name") or "").strip(),
+        "bio": (request.form.get("bio") or "").strip(),
+        "location": (request.form.get("location") or "").strip(),
+        "native_language": (request.form.get("native_language") or "").strip(),
+        "learning_language": (request.form.get("learning_language") or "").strip(),
+        "profile_pic": (request.form.get("profile_pic") or "").strip(),
+    }
+
+    try:
+        if not form["full_name"]:
+            raise ValueError("Họ và tên không được để trống.")
+        if not form["native_language"]:
+            raise ValueError("Hãy chọn ngôn ngữ bản xứ của bạn.")
+        if not form["learning_language"]:
+            raise ValueError("Hãy chọn ngôn ngữ bạn đang học.")
+        for field, label in (
+            ("native_language", "Ngôn ngữ bản xứ"),
+            ("learning_language", "Ngôn ngữ đang học"),
+        ):
+            if form[field] not in LANGUAGE_NAMES:
+                raise ValueError(f"{label} không hợp lệ: {form[field]!r}.")
+        if form["native_language"] == form["learning_language"]:
+            raise ValueError("Ngôn ngữ đang học phải khác ngôn ngữ bản xứ.")
+        if form["profile_pic"] and not form["profile_pic"].startswith(("http://", "https://")):
+            raise ValueError("Ảnh đại diện phải là đường dẫn http:// hoặc https://.")
+
+        db.save_onboarding(
+            g.user["id"],
+            full_name=form["full_name"],
+            bio=form["bio"],
+            location=form["location"],
+            native_language=form["native_language"],
+            learning_language=form["learning_language"],
+            profile_pic=form["profile_pic"],
         )
+    except ValueError as e:
+        return render_template(template, mode=mode, form=form, error=str(e)), 400
 
-    # 5) Ghi câu trả lời của mô hình vào bảng conversations.
-    db.log_chat(session_id, "assistant", result.text)
-    return jsonify({"status": "success", "reply": result.text, "usage": usage})
+    db.touch_last_seen(g.user["id"])
+    flash("Đã lưu hồ sơ.", "success")
+    return redirect(redirect_to)
 
 
-@app.post("/api/session")
-def api_new_session():
-    """Mở cuộc trò chuyện mới: đổi session_id (lịch sử cũ vẫn còn trong MySQL)."""
-    session["session_id"] = uuid.uuid4().hex
-    return jsonify({"session_id": session["session_id"]})
+@app.get("/onboarding")
+@login_required
+def onboarding_page():
+    """Trang khai báo hồ sơ sau khi đăng ký."""
+    return render_template("onboarding.html", mode="onboarding", form=_profile_form(g.user))
+
+
+@app.post("/onboarding")
+@login_required
+def onboarding_submit():
+    """Lưu hồ sơ lần đầu (bật is_onboarded)."""
+    return _save_profile("onboarding.html", "onboarding", url_for("home_page"))
+
+
+@app.get("/profile")
+@login_required
+def profile_page():
+    """Trang xem/sửa hồ sơ."""
+    return render_template("onboarding.html", mode="profile", form=_profile_form(g.user))
+
+
+@app.post("/profile")
+@login_required
+def profile_submit():
+    """Lưu hồ sơ đã sửa."""
+    return _save_profile("onboarding.html", "profile", url_for("profile_page"))
 
 
 # --------------------------------------------------------------------------- #
-# Dashboard giám sát
+# Trang chủ / bạn bè / thông báo
 # --------------------------------------------------------------------------- #
-def _png(fig) -> str:
+@app.get("/")
+@login_required
+def home_page():
+    """Trang chủ: bạn bè hiện có + gợi ý người học mới."""
+    if (resp := _require_onboarded()):
+        return resp
+    db.touch_last_seen(g.user["id"])
+    friends = db.get_friends(g.user["id"])
+    recommended = db.get_recommended_users(g.user["id"], limit=RECOMMEND_LIMIT)
+    return render_template("home.html", friends=friends, recommended=recommended)
+
+
+@app.get("/inbox")
+@login_required
+def inbox_page():
+    """Hộp thư: các hội thoại đã có tin nhắn, kèm tin cuối và số chưa đọc."""
+    if (resp := _require_onboarded()):
+        return resp
+    db.touch_last_seen(g.user["id"])
+    return render_template(
+        "inbox.html",
+        conversations=db.get_conversations(g.user["id"], limit=20),
+        unread_total=db.count_unread(g.user["id"]),
+    )
+
+
+@app.get("/friends")
+@login_required
+def friends_page():
+    """Danh sách bạn bè."""
+    if (resp := _require_onboarded()):
+        return resp
+    return render_template("friends.html", friends=db.get_friends(g.user["id"]))
+
+
+@app.get("/notifications")
+@login_required
+def notifications_page():
+    """Lời mời kết bạn đang chờ + thông báo được chấp nhận."""
+    if (resp := _require_onboarded()):
+        return resp
+    return render_template(
+        "notifications.html",
+        incoming=db.get_incoming_requests(g.user["id"]),
+        outgoing=db.get_outgoing_requests(g.user["id"]),
+        accepted=db.get_accepted_requests(g.user["id"]),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Kết bạn
+# --------------------------------------------------------------------------- #
+@app.post("/friend-request/<int:user_id>")
+@login_required
+def send_friend_request(user_id: int):
+    """Gửi lời mời kết bạn cho một người dùng."""
+    if (resp := _require_onboarded()):
+        return resp
+    try:
+        db.send_friend_request(g.user["id"], user_id)
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash("Đã gửi lời mời kết bạn.", "success")
+    return redirect(_back("home_page"))
+
+
+@app.post("/friend-request/<int:request_id>/accept")
+@login_required
+def accept_friend_request(request_id: int):
+    """Chấp nhận lời mời kết bạn (chỉ người nhận)."""
+    if db.accept_friend_request(g.user["id"], request_id):
+        flash("Đã chấp nhận lời mời kết bạn.", "success")
+    else:
+        flash("Không tìm thấy lời mời đang chờ để chấp nhận.", "error")
+    return redirect(_back("notifications_page"))
+
+
+@app.post("/friend-request/<int:request_id>/reject")
+@login_required
+def reject_friend_request(request_id: int):
+    """Từ chối lời mời kết bạn (chỉ người nhận)."""
+    if db.reject_friend_request(g.user["id"], request_id):
+        flash("Đã từ chối lời mời kết bạn.", "success")
+    else:
+        flash("Không tìm thấy lời mời đang chờ để từ chối.", "error")
+    return redirect(_back("notifications_page"))
+
+
+@app.post("/friends/<int:peer_id>/remove")
+@login_required
+def remove_friend(peer_id: int):
+    """Huỷ kết bạn với một người (tin nhắn cũ vẫn nằm trong DB)."""
+    if db.remove_friend(g.user["id"], peer_id):
+        flash("Đã huỷ kết bạn.", "success")
+    else:
+        flash("Hai người chưa phải bạn bè.", "error")
+    return redirect(_back("friends_page"))
+
+
+@app.get("/password")
+@login_required
+def password_page():
+    """Trang đổi mật khẩu."""
+    return render_template("password.html")
+
+
+@app.post("/password")
+@login_required
+def password_submit():
+    """Kiểm tra mật khẩu hiện tại rồi lưu hash mật khẩu mới."""
+    current = request.form.get("current_password") or ""
+    new = request.form.get("new_password") or ""
+    confirm = request.form.get("confirm_password") or ""
+
+    stored = db.get_password_hash(g.user["id"])
+    try:
+        if stored is None or not check_password_hash(stored, current):
+            raise ValueError("Mật khẩu hiện tại không đúng.")
+        if new != confirm:
+            raise ValueError("Mật khẩu nhập lại không khớp.")
+        if len(new) < db.PASSWORD_MIN_LEN:
+            raise ValueError(f"Mật khẩu mới phải có ít nhất {db.PASSWORD_MIN_LEN} ký tự.")
+        if len(new) > db.PASSWORD_MAX_LEN:
+            raise ValueError(f"Mật khẩu mới tối đa {db.PASSWORD_MAX_LEN} ký tự.")
+        if check_password_hash(stored, new):
+            raise ValueError("Mật khẩu mới phải khác mật khẩu hiện tại.")
+        db.update_password(g.user["id"], generate_password_hash(new))
+    except ValueError as e:
+        return render_template("password.html", error=str(e)), 400
+
+    flash("Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập sau.", "success")
+    return redirect(url_for("password_page"))
+
+
+# --------------------------------------------------------------------------- #
+# Chat
+# --------------------------------------------------------------------------- #
+def _require_friend(peer_id: int) -> dict[str, Any] | None:
+    """Trả về hồ sơ người bạn, hoặc None nếu không phải bạn bè."""
+    peer = db.get_user(peer_id)
+    if peer is None:
+        return None
+    relation = db.get_friend_request_between(g.user["id"], peer_id)
+    if relation is None or relation["status"] != "accepted":
+        return None
+    return peer
+
+
+def _forbidden() -> tuple[Any, int]:
+    """Lỗi 403 dùng chung cho mọi API chat."""
+    return jsonify({"error": "Bạn chỉ có thể nhắn tin với người đã kết bạn."}), 403
+
+
+def _int_param(name: str, default: int = 0) -> int:
+    """Đọc tham số số nguyên từ query string (thiếu = default)."""
+    raw = (request.args.get(name) or "").strip()
+    if raw == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise ValueError(f"{name} phải là số nguyên, nhận {raw!r}.") from e
+    if value < 0:
+        raise ValueError(f"{name} không được âm.")
+    return value
+
+
+@app.get("/chat/<int:peer_id>")
+@login_required
+def chat_page(peer_id: int):
+    """Cửa sổ chat: phân trang, tìm kiếm, đánh dấu đã đọc, trạng thái online/đang nhập."""
+    if (resp := _require_onboarded()):
+        return resp
+    peer = _require_friend(peer_id)
+    if peer is None:
+        flash("Bạn chỉ có thể nhắn tin với người đã kết bạn.", "error")
+        return redirect(url_for("friends_page"))
+
+    search = (request.args.get("q") or "").strip()[:100]
+    try:
+        before = _int_param("before")
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("chat_page", peer_id=peer_id))
+
+    # Lấy dư 1 dòng để biết còn tin cũ hơn hay không
+    rows = db.fetch_messages(
+        g.user["id"], peer_id, limit=CHAT_PAGE_SIZE + 1, before_id=before, query=search or None
+    )
+    has_more = len(rows) > CHAT_PAGE_SIZE
+    messages = rows[-CHAT_PAGE_SIZE:] if has_more else rows
+    if not search:
+        db.mark_read(g.user["id"], peer_id)  # mở hội thoại = đã đọc
+    db.touch_last_seen(g.user["id"])
+
+    return render_template(
+        "chat.html",
+        peer=peer,
+        messages=messages,
+        last_id=messages[-1]["id"] if messages else 0,
+        first_id=messages[0]["id"] if messages else 0,
+        has_more=has_more,
+        search=search,
+        total=db.count_messages(g.user["id"], peer_id),
+        peer_last_read=db.get_peer_last_read(g.user["id"], peer_id),
+        peer_typing=db.is_typing(peer_id, g.user["id"]),
+        peer_online=_is_online(peer),
+    )
+
+
+@app.get("/api/messages/<int:peer_id>")
+@login_required
+def api_messages(peer_id: int):
+    """JSON cho trang chat: tin mới, tin cũ hơn, trạng thái đang nhập/đã xem.
+
+    Mỗi lần gọi còn trả kèm ``recent`` (20 tin gần nhất) để hai bên thấy được
+    tin nhắn vừa được sửa hoặc thu hồi.
+    """
+    peer = _require_friend(peer_id)
+    if peer is None:
+        return _forbidden()
+
+    search = (request.args.get("q") or "").strip()[:100]
+    try:
+        rows = db.fetch_messages(
+            g.user["id"],
+            peer_id,
+            after_id=_int_param("after"),
+            before_id=_int_param("before"),
+            limit=CHAT_PAGE_SIZE,
+            query=search or None,
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    recent = db.fetch_messages(g.user["id"], peer_id, limit=RECENT_SYNC)
+    db.touch_last_seen(g.user["id"])
+    return jsonify(
+        {
+            "messages": [_message_json(row) for row in rows],
+            "recent": [_message_json(row) for row in recent],
+            "peer_typing": db.is_typing(peer_id, g.user["id"]),
+            "peer_online": _is_online(peer),
+            "peer_last_read_id": db.get_peer_last_read(g.user["id"], peer_id),
+            "has_more": len(rows) >= CHAT_PAGE_SIZE,
+        }
+    )
+
+
+@app.post("/api/messages/<int:peer_id>")
+@login_required
+def api_send_message(peer_id: int):
+    """JSON gửi một tin nhắn (có thể kèm ``reply_to`` là id tin được trả lời)."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+
+    payload = request.get_json(silent=True) or {}
+    body = str(payload.get("body") or "").strip()
+    raw_reply = payload.get("reply_to")
+    try:
+        reply_to_id = None if raw_reply in (None, "", 0) else int(raw_reply)
+        message_id = db.send_message(g.user["id"], peer_id, body, reply_to_id=reply_to_id)
+    except (TypeError, ValueError) as e:
+        return jsonify({"error": str(e)}), 400
+
+    db.touch_last_seen(g.user["id"])
+    created = db.get_message(message_id)
+    return jsonify({"status": "success", "message": _message_json(created)}), 201
+
+
+@app.patch("/api/messages/<int:peer_id>/<int:message_id>")
+@login_required
+def api_edit_message(peer_id: int, message_id: int):
+    """JSON sửa nội dung tin nhắn của chính mình."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+
+    payload = request.get_json(silent=True) or {}
+    body = str(payload.get("body") or "").strip()
+    try:
+        updated = db.edit_message(g.user["id"], message_id, body)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if not updated:
+        return jsonify({"error": "Không tìm thấy tin nhắn của bạn để sửa."}), 404
+
+    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+
+
+@app.delete("/api/messages/<int:peer_id>/<int:message_id>")
+@login_required
+def api_delete_message(peer_id: int, message_id: int):
+    """JSON thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+
+    if not db.delete_message(g.user["id"], message_id):
+        return jsonify({"error": "Không tìm thấy tin nhắn của bạn để thu hồi."}), 404
+
+    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+
+
+@app.post("/api/messages/<int:peer_id>/read")
+@login_required
+def api_mark_read(peer_id: int):
+    """JSON đánh dấu đã đọc hội thoại (gọi sau khi nhận tin mới)."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+    return jsonify({"status": "success", "last_read_id": db.mark_read(g.user["id"], peer_id)})
+
+
+@app.post("/api/typing/<int:peer_id>")
+@login_required
+def api_typing(peer_id: int):
+    """JSON báo cho người kia biết mình đang nhập tin."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+    db.set_typing(g.user["id"], peer_id)
+    return jsonify({"status": "success"})
+
+
+@app.post("/api/presence")
+@login_required
+def api_presence():
+    """JSON heartbeat giữ trạng thái 'đang hoạt động' chính xác."""
+    db.touch_last_seen(g.user["id"])
+    return jsonify({"status": "success"})
+
+
+@app.get("/api/notifications/count")
+@login_required
+def api_notification_count():
+    """JSON số lời mời đang chờ + số tin chưa đọc (badge trên navbar tự cập nhật)."""
+    return jsonify(
+        {
+            "pending": db.count_pending_requests(g.user["id"]),
+            "unread": db.count_unread(g.user["id"]),
+        }
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Dashboard quản trị CSDL
+# --------------------------------------------------------------------------- #
+def _png(fig: Any) -> str:
     """Chuyển figure matplotlib thành chuỗi base64 để nhúng thẳng vào HTML."""
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", bbox_inches="tight")
@@ -142,92 +777,84 @@ def _png(fig) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def _summary(df: pd.DataFrame) -> dict[str, float]:
-    """Các chỉ số tổng hợp hiển thị trên thẻ số liệu."""
-    total = len(df)
-    errors = int((df["status"] == "error").sum()) if total else 0
+def _summary(df: pd.DataFrame, overview: dict[str, Any]) -> dict[str, Any]:
+    """Các chỉ số hiển thị trên thẻ số liệu của dashboard."""
+    total_requests = int(overview.get("total_requests") or 0)
+    accepted = int(overview.get("accepted_requests") or 0)
     return {
-        "total_requests": total,
-        "success_requests": total - errors,
-        "error_requests": errors,
-        "total_tokens": int(df["total_tokens"].sum()) if total else 0,
-        "avg_latency_ms": round(float(df["latency_ms"].mean()), 1) if total else 0.0,
-        "total_bytes": int(df["request_size_bytes"].sum() + df["response_size_bytes"].sum())
-        if total
-        else 0,
+        "total_users": int(overview.get("total_users") or 0),
+        "onboarded_users": int(overview.get("onboarded_users") or 0),
+        "total_messages": int(overview.get("total_messages") or 0),
+        "recalled_messages": int(overview.get("recalled_messages") or 0),
+        "messages_in_range": len(df),
+        "pending_requests": int(overview.get("pending_requests") or 0),
+        "accepted_requests": accepted,
+        "accept_rate": round(100 * accepted / total_requests, 1) if total_requests else 0.0,
+        "active_senders": int(overview.get("active_senders") or 0),
+        "messages_7d": int(overview.get("messages_7d") or 0),
+        "avg_messages_per_pair": overview.get("avg_messages_per_pair") or 0,
     }
 
 
-def _tokens_chart(df: pd.DataFrame) -> str:
-    """Biểu đồ cột chồng: prompt/completion token theo từng ngày."""
-    daily = (
-        df.assign(ngay=pd.to_datetime(df["created_at"]).dt.date)
-        .groupby("ngay")[["prompt_tokens", "completion_tokens"]]
-        .sum()
-    )
+def _daily_chart(df: pd.DataFrame) -> str:
+    """Biểu đồ cột: số tin nhắn theo từng ngày."""
+    daily = df.assign(ngay=pd.to_datetime(df["created_at"]).dt.date).groupby("ngay").size()
     fig, ax = plt.subplots(figsize=(7.5, 3.0), dpi=110)
-    daily.plot(kind="bar", stacked=True, ax=ax, color=["#2563eb", "#16a34a"])
+    daily.plot(kind="bar", ax=ax, color="#2563eb")
     ax.set_xlabel("Ngày")
-    ax.set_ylabel("Token")
-    ax.legend(["Prompt", "Completion"])
+    ax.set_ylabel("Số tin nhắn")
     ax.tick_params(axis="x", rotation=45)
     return _png(fig)
 
 
-def _latency_chart(df: pd.DataFrame) -> str:
-    """Biểu đồ cột ngang: độ trễ trung bình theo từng model."""
-    by_model = df.groupby("model_name")["latency_ms"].mean().sort_values(ascending=True)
+def _top_senders_chart(df: pd.DataFrame, top: int = 5) -> str:
+    """Biểu đồ cột ngang: những người gửi nhiều tin nhắn nhất."""
+    counts = df.groupby("sender_name").size().sort_values(ascending=True).tail(top)
     fig, ax = plt.subplots(figsize=(7.5, 3.0), dpi=110)
-    by_model.plot(kind="barh", ax=ax, color="#f59e0b")
-    ax.set_xlabel("Độ trễ trung bình (ms)")
+    counts.plot(kind="barh", ax=ax, color="#16a34a")
+    ax.set_xlabel("Số tin nhắn")
     return _png(fig)
 
 
 @app.get("/dashboard")
+@login_required
 def dashboard():
-    """Bảng điều khiển: lọc theo khoảng ngày, thẻ số liệu, biểu đồ, bảng log."""
+    """Bảng điều khiển quản trị CSDL: lọc theo khoảng ngày, thẻ số liệu, biểu đồ, bảng."""
     today = date.today()
     default_start = today - timedelta(days=CHART_DAYS - 1)
     start = request.args.get("start_date") or default_start.isoformat()
     end = request.args.get("end_date") or today.isoformat()
 
     try:
-        df = db.fetch_usage_data(start, end)
+        df = db.fetch_messages_between(start, end)
         date_error = None
     except ValueError as e:
         date_error = str(e)
         start, end = default_start.isoformat(), today.isoformat()
-        df = db.fetch_usage_data(start, end)
+        df = db.fetch_messages_between(start, end)
 
     charts: dict[str, str] = {}
     if not df.empty:
-        if df["created_at"].notna().any():
-            charts["tokens"] = _tokens_chart(df)
-        if df["model_name"].notna().any():
-            charts["latency"] = _latency_chart(df)
+        charts["daily"] = _daily_chart(df)
+        charts["senders"] = _top_senders_chart(df)
 
     rows = [
         {
             "created_at": row["created_at"].strftime("%d/%m/%Y %H:%M:%S")
             if hasattr(row["created_at"], "strftime")
             else str(row["created_at"]),
-            "provider": row["provider"],
-            "model_name": row["model_name"],
-            "total_tokens": row["total_tokens"],
-            "latency_ms": row["latency_ms"],
-            "size_kb": round(
-                (row["request_size_bytes"] + row["response_size_bytes"]) / 1024, 2
-            ),
-            "status": row["status"],
+            "sender_name": row["sender_name"],
+            "body": row["body"][:120] + ("…" if len(row["body"]) > 120 else ""),
         }
         for row in df.head(TABLE_LIMIT).to_dict("records")
     ]
 
     return render_template(
         "dashboard.html",
-        summary=_summary(df),
+        summary=_summary(df, db.fetch_overview()),
         charts=charts,
         rows=rows,
+        tables=db.fetch_table_sizes(),
         start=start,
         end=end,
         date_error=date_error,
@@ -243,7 +870,7 @@ def handle_db_error(error: db.DatabaseConnectionError):
     """MySQL chưa bật / sai cấu hình -> trả 503 với thông báo tiếng Việt."""
     if request.path.startswith("/api/"):
         return jsonify({"error": error.message}), 503
-    return render_template("error.html", message=error.message), 503
+    return render_template("error.html", db_help=True, message=error.message), 503
 
 
 if __name__ == "__main__":

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Trò chuyện — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <h1>Trò chuyện <span class="count">{{ conversations|length }}</span></h1>
+    {% if unread_total %}<span class="tag">🔴 {{ unread_total }} tin chưa đọc</span>{% endif %}
+    <a class="btn ghost" href="{{ url_for('friends_page') }}">Danh sách bạn bè</a>
+  </div>
+
+  {% if conversations %}
+    <div class="inbox">
+      {% for conversation in conversations %}
+        <a class="inbox-item {{ 'unread' if conversation.unread }}"
+           href="{{ url_for('chat_page', peer_id=conversation.peer_id) }}">
+          {{ ui.avatar({'full_name': conversation.full_name, 'profile_pic': conversation.profile_pic}, 'sm') }}
+
+          <div class="inbox-body">
+            <div class="inbox-top">
+              <strong>{{ conversation.full_name }}</strong>
+              {% if is_online({'last_seen_at': conversation.last_seen_at}) %}
+                <span class="online small">● đang hoạt động</span>
+              {% endif %}
+              <span class="hint small inbox-time">
+                {{ conversation.last_at.strftime('%d/%m %H:%M') if conversation.last_at else '' }}
+              </span>
+            </div>
+            <div class="inbox-preview">
+              {% if conversation.last_deleted_at %}
+                <em class="muted">Tin nhắn đã bị thu hồi</em>
+              {% else %}
+                {% if conversation.last_sender_id == g.user.id %}<span class="muted">Bạn: </span>{% endif %}{{ conversation.last_body }}
+              {% endif %}
+            </div>
+          </div>
+
+          {% if conversation.unread %}<span class="badge unread-pill">{{ conversation.unread }}</span>{% endif %}
+        </a>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">
+      Chưa có hội thoại nào. Vào <a href="{{ url_for('friends_page') }}">danh sách bạn bè</a> để bắt đầu nhắn tin.
+    </p>
+  {% endif %}
+</section>
+{% endblock %}

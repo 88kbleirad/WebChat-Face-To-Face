@@ -1,0 +1,82 @@
+/* Giao diện dùng chung: chọn theme, badge (lời mời + tin chưa đọc), heartbeat online.
+   Không dùng thư viện ngoài để chạy được offline. */
+(function () {
+  "use strict";
+
+  // ---------- Chọn giao diện ----------
+  var themeBtn = document.getElementById("theme-btn");
+  var themeMenu = document.getElementById("theme-menu");
+
+  function closeMenu() {
+    if (themeMenu) themeMenu.hidden = true;
+  }
+
+  if (themeBtn && themeMenu) {
+    themeBtn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      themeMenu.hidden = !themeMenu.hidden;
+    });
+
+    themeMenu.addEventListener("click", function (event) {
+      var item = event.target.closest(".theme-item");
+      if (!item) return;
+      var name = item.dataset.themeName;
+      document.documentElement.dataset.theme = name;
+      try {
+        localStorage.setItem("webchat-theme", name);
+      } catch (e) { /* chế độ riêng tư: chỉ đổi trong phiên này */ }
+      closeMenu();
+    });
+
+    document.addEventListener("click", closeMenu);
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") closeMenu();
+    });
+  }
+
+  // CSRF token cho các request fetch (Flask kiểm tra với mọi POST/PATCH/DELETE)
+  window.webchatCsrfToken = function () {
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.content : "";
+  };
+
+  // ---------- Badge: lời mời kết bạn + tin nhắn chưa đọc ----------
+  var notifBadge = document.getElementById("notif-badge");
+  var unreadBadge = document.getElementById("unread-badge");
+
+  function showCount(element, count) {
+    if (!element) return;
+    if (count > 0) {
+      element.textContent = String(count);
+      element.hidden = false;
+    } else {
+      element.hidden = true;
+    }
+  }
+
+  function refreshBadges() {
+    fetch("/api/notifications/count", { headers: { Accept: "application/json" } })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        showCount(notifBadge, data.pending);
+        showCount(unreadBadge, data.unread);
+      })
+      .catch(function () { /* mất mạng: giữ nguyên badge cũ */ });
+  }
+
+  // ---------- Heartbeat: giữ "đang hoạt động" đúng ----------
+  function beat() {
+    fetch("/api/presence", {
+      method: "POST",
+      headers: { "X-CSRF-Token": window.webchatCsrfToken(), Accept: "application/json" }
+    }).catch(function () { /* mất mạng: nhịp sau thử lại */ });
+  }
+
+  if (notifBadge || unreadBadge) {
+    refreshBadges();
+    setInterval(refreshBadges, 10000);
+    beat();
+    setInterval(beat, 60000);
+  }
+})();

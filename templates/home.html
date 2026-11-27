@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Trang chủ — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <h1>Bạn bè của bạn <span class="count">{{ friends|length }}</span></h1>
+    <a class="btn ghost" href="{{ url_for('notifications_page') }}">Lời mời kết bạn</a>
+  </div>
+
+  {% if friends %}
+    <div class="grid grid-4">
+      {% for friend in friends %}{{ ui.friend_card(friend) }}{% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Chưa có bạn bè. Hãy gửi lời mời cho những người học ở phần bên dưới.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head">
+    <div>
+      <h1>Kết nối người học mới</h1>
+      <p class="hint small">Gợi ý dựa trên hồ sơ của bạn: người đang học ngôn ngữ bản xứ của bạn sẽ được ưu tiên.</p>
+    </div>
+  </div>
+
+  {% if recommended %}
+    <div class="grid grid-3">
+      {% for user in recommended %}
+        <article class="user-card">
+          <div class="user-head">
+            {{ ui.avatar(user) }}
+            <div>
+              <h3>{{ user.full_name }}</h3>
+              {% if user.location %}<span class="muted small">📍 {{ user.location }}</span>{% endif %}
+            </div>
+          </div>
+
+          {{ ui.language_tags(user) }}
+
+          {% if user.language_match %}<span class="tag match">Khớp ngôn ngữ với bạn</span>{% endif %}
+          {% if user.bio %}<p class="bio">{{ user.bio }}</p>{% endif %}
+
+          <div class="actions">
+            {% set relation = user.relation %}
+            {% if relation == 'pending_out' %}
+              <button type="button" class="btn" disabled>Đã gửi lời mời</button>
+            {% elif relation == 'pending_in' %}
+              <a class="btn ghost" href="{{ url_for('notifications_page') }}">Xem lời mời</a>
+            {% else %}
+              <form method="post" action="{{ url_for('send_friend_request', user_id=user.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn">
+                  {{ 'Gửi lại lời mời' if relation == 'rejected' else 'Gửi lời mời kết bạn' }}
+                </button>
+              </form>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Chưa có gợi ý nào. Hãy mời thêm người dùng đăng ký hoặc quay lại sau.</p>
+  {% endif %}
+</section>
+{% endblock %}

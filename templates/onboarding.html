@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ 'Khai báo hồ sơ' if mode == 'onboarding' else 'Hồ sơ của tôi' }} — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel profile">
+  <h1>{{ 'Chào mừng! Hãy khai báo hồ sơ' if mode == 'onboarding' else 'Hồ sơ của tôi' }}</h1>
+  <p class="hint">Thông tin này được lưu vào bảng <code>users</code> và dùng để gợi ý người học cùng ngôn ngữ.</p>
+
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+
+  <form method="post" action="{{ url_for('onboarding_submit' if mode == 'onboarding' else 'profile_submit') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <div class="form-grid">
+      <label class="field">Họ và tên
+        <input type="text" name="full_name" value="{{ form.full_name }}" maxlength="120" required>
+      </label>
+
+      <label class="field">Nơi ở
+        <input type="text" name="location" value="{{ form.location }}" maxlength="120" placeholder="VD: Đà Nẵng, Việt Nam">
+      </label>
+
+      <label class="field">Ngôn ngữ bản xứ
+        <select name="native_language" required>
+          <option value="">— Chọn ngôn ngữ —</option>
+          {% for language in languages %}
+            <option value="{{ language }}" {{ 'selected' if form.native_language == language }}>
+              {{ flag(language) }} {{ language }}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="field">Ngôn ngữ đang học
+        <select name="learning_language" required>
+          <option value="">— Chọn ngôn ngữ —</option>
+          {% for language in languages %}
+            <option value="{{ language }}" {{ 'selected' if form.learning_language == language }}>
+              {{ flag(language) }} {{ language }}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="field span-2">Ảnh đại diện (đường dẫn http/https, bỏ trống thì dùng chữ cái đầu tên)
+        <input type="url" name="profile_pic" value="{{ form.profile_pic }}" maxlength="255" placeholder="https://...">
+      </label>
+
+      <label class="field span-2">Giới thiệu ngắn
+        <textarea name="bio" rows="3" maxlength="1000" placeholder="Sở thích, mục tiêu học ngôn ngữ của bạn...">{{ form.bio }}</textarea>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button type="submit" class="btn">{{ 'Hoàn tất' if mode == 'onboarding' else 'Lưu hồ sơ' }}</button>
+      {% if mode == 'profile' %}
+        <a class="btn ghost" href="{{ url_for('home_page') }}">Về trang chủ</a>
+        <a class="btn ghost" href="{{ url_for('password_page') }}">Đổi mật khẩu</a>
+      {% endif %}
+    </div>
+  </form>
+</section>
+
+{% if mode == 'profile' and g.user.is_onboarded %}
+<section class="panel">
+  <h2>Xem trước</h2>
+  <article class="user-card">
+    <div class="user-head">
+      {{ ui.avatar(g.user) }}
+      <div>
+        <h3>{{ g.user.full_name }}</h3>
+        <span class="muted small">{{ g.user.location or '' }}</span>
+      </div>
+    </div>
+    {{ ui.language_tags(g.user) }}
+    {% if g.user.bio %}<p class="bio">{{ g.user.bio }}</p>{% endif %}
+  </article>
+</section>
+{% endif %}
+{% endblock %}

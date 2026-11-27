@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Thông báo — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <h1>Lời mời kết bạn <span class="count">{{ incoming|length }}</span></h1>
+  </div>
+
+  {% if incoming %}
+    <div class="notif-list">
+      {% for request in incoming %}
+        <article class="notif">
+          {{ ui.avatar(request, 'sm') }}
+          <div class="notif-body">
+            <h3>{{ request.full_name }}</h3>
+            {{ ui.language_tags(request) }}
+            <p class="hint small">Gửi lúc {{ request.requested_at.strftime('%d/%m/%Y %H:%M') if request.requested_at else '' }}</p>
+          </div>
+          <div class="notif-actions">
+            <form method="post" action="{{ url_for('accept_friend_request', request_id=request.request_id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn">Chấp nhận</button>
+            </form>
+            <form method="post" action="{{ url_for('reject_friend_request', request_id=request.request_id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn danger">Từ chối</button>
+            </form>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Chưa có lời mời kết bạn nào đang chờ.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head">
+    <h1>Lời mời đã gửi <span class="count">{{ outgoing|length }}</span></h1>
+  </div>
+
+  {% if outgoing %}
+    <div class="notif-list">
+      {% for request in outgoing %}
+        <article class="notif">
+          {{ ui.avatar(request, 'sm') }}
+          <div class="notif-body">
+            <h3>{{ request.full_name }}</h3>
+            {{ ui.language_tags(request) }}
+            <p class="hint small">
+              Đang chờ trả lời · gửi lúc
+              {{ request.requested_at.strftime('%d/%m/%Y %H:%M') if request.requested_at else '' }}
+            </p>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Bạn chưa gửi lời mời nào.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head">
+    <h1>Kết nối mới <span class="count">{{ accepted|length }}</span></h1>
+  </div>
+
+  {% if accepted %}
+    <div class="notif-list">
+      {% for request in accepted %}
+        <article class="notif">
+          {{ ui.avatar(request, 'sm') }}
+          <div class="notif-body">
+            <h3>{{ request.full_name }}</h3>
+            <p class="small">{{ request.full_name }} đã chấp nhận lời mời kết bạn của bạn.</p>
+            <p class="hint small">{{ request.accepted_at.strftime('%d/%m/%Y %H:%M') if request.accepted_at else '' }}</p>
+          </div>
+          <div class="notif-actions">
+            <a class="btn ghost" href="{{ url_for('chat_page', peer_id=request.id) }}">Nhắn tin</a>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Chưa có kết nối mới nào.</p>
+  {% endif %}
+</section>
+{% endblock %}

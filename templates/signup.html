@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Đăng ký — WebChat{% endblock %}
+
+{% block content %}
+<section class="auth">
+  <div class="panel auth-card">
+    <h1>Tạo tài khoản</h1>
+    {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ url_for('signup_submit') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field">Họ và tên
+        <input type="text" name="full_name" value="{{ form.full_name or '' }}" maxlength="120" placeholder="Nguyễn Văn A" required autofocus>
+      </label>
+      <label class="field">Email
+        <input type="email" name="email" value="{{ form.email or '' }}" maxlength="190" placeholder="nguyenvana@gmail.com" autocomplete="email" required>
+      </label>
+      <label class="field">Mật khẩu
+        <input type="password" name="password" autocomplete="new-password" required>
+        <span class="hint small">Ít nhất {{ 6 }} ký tự.</span>
+      </label>
+      <label class="field">Nhập lại mật khẩu
+        <input type="password" name="password2" autocomplete="new-password" required>
+      </label>
+      <button type="submit" class="btn">Tạo tài khoản</button>
+    </form>
+    <p class="hint">Đã có tài khoản? <a href="{{ url_for('login_page') }}">Đăng nhập</a>.</p>
+  </div>
+
+  <aside class="panel auth-side">
+    <h2>Bắt đầu trong 3 bước</h2>
+    <ol>
+      <li>Tạo tài khoản bằng email.</li>
+      <li>Khai báo hồ sơ: ngôn ngữ bản xứ và ngôn ngữ đang học.</li>
+      <li>Gửi lời mời kết bạn và bắt đầu trò chuyện.</li>
+    </ol>
+  </aside>
+</section>
+{% endblock %}

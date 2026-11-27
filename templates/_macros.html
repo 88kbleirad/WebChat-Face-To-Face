@@ -1,0 +1,81 @@
+{# Macro dùng chung: avatar, thẻ ngôn ngữ, thẻ bạn bè, bong bóng tin nhắn #}
+{% macro avatar(user, size='') %}
+  {% if user.profile_pic %}
+    <img class="avatar {{ size }}" src="{{ user.profile_pic }}" alt="Ảnh đại diện {{ user.full_name }}">
+  {% else %}
+    <span class="avatar initials {{ size }}" aria-hidden="true">{{ initials(user.full_name) }}</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro language_tags(user) %}
+  <div class="tags">
+    <span class="tag">{{ flag(user.native_language) }} Bản xứ: {{ user.native_language or '—' }}</span>
+    <span class="tag outline">{{ flag(user.learning_language) }} Đang học: {{ user.learning_language or '—' }}</span>
+  </div>
+{% endmacro %}
+
+{% macro friend_card(friend) %}
+  <article class="user-card">
+    <div class="user-head">
+      {{ avatar(friend) }}
+      <div>
+        <h3>{{ friend.full_name }}</h3>
+        {% if is_online(friend) %}
+          <span class="online">● Đang hoạt động</span>
+        {% elif friend.location %}
+          <span class="muted small">📍 {{ friend.location }}</span>
+        {% endif %}
+      </div>
+      {% if friend.unread %}<span class="badge unread-pill">{{ friend.unread }}</span>{% endif %}
+    </div>
+    {{ language_tags(friend) }}
+    {% if friend.bio %}<p class="bio">{{ friend.bio }}</p>{% endif %}
+    <div class="actions">
+      <a class="btn ghost" href="{{ url_for('chat_page', peer_id=friend.id) }}">Nhắn tin</a>
+      <form method="post" action="{{ url_for('remove_friend', peer_id=friend.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn danger">Huỷ kết bạn</button>
+      </form>
+    </div>
+  </article>
+{% endmacro %}
+
+{# Bong bóng tin nhắn: giao diện JS trong chat.html cũng dựng đúng cấu trúc này #}
+{% macro message_bubble(message, me_id) %}
+  {% set mine = message.sender_id == me_id %}
+  <div class="msg {{ 'msg-me' if mine else 'msg-them' }}{{ ' is-deleted' if message.deleted_at }}"
+       data-id="{{ message.id }}"
+       data-sender="{{ message.sender_id }}"
+       data-edited="{{ '1' if message.edited_at else '0' }}"
+       data-deleted="{{ '1' if message.deleted_at else '0' }}"
+       data-reply="{{ message.reply_to_id or 0 }}">
+    {% if message.reply_to_id %}
+      <div class="reply-quote">
+        <span class="reply-who">{{ 'Bạn' if message.reply_sender_id == me_id else 'Họ' }}</span>
+        <span class="reply-text">
+          {% if message.reply_deleted_at %}Tin nhắn đã bị thu hồi{% else %}{{ message.reply_body }}{% endif %}
+        </span>
+      </div>
+    {% endif %}
+
+    <div class="text">
+      {% if message.deleted_at %}Tin nhắn đã bị thu hồi{% else %}{{ message.body }}{% endif %}
+    </div>
+
+    <div class="meta">
+      {{ message.created_at.strftime('%d/%m/%Y %H:%M') if message.created_at else '' }}
+      {% if message.edited_at %}<span class="edited-mark">· đã chỉnh sửa</span>{% endif %}
+      <span class="seen-mark" hidden>· Đã xem</span>
+    </div>
+
+    {% if not message.deleted_at %}
+      <div class="msg-actions">
+        <button type="button" class="mini act-reply">Trả lời</button>
+        {% if mine %}
+          <button type="button" class="mini act-edit">Sửa</button>
+          <button type="button" class="mini act-del">Thu hồi</button>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+{% endmacro %}

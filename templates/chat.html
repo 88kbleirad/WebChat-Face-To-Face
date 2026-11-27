@@ -1,103 +1,414 @@
 {% extends "base.html" %}
-{% block title %}Chat — WebChat AI{% endblock %}
+{% import "_macros.html" as ui %}
+{% block title %}Chat với {{ peer.full_name }} — WebChat{% endblock %}
 
 {% block content %}
 <section class="panel chat">
   <div class="chat-head">
-    <h1>Cuộc trò chuyện</h1>
-    <div class="chat-head-right">
-      <code>session: {{ session_id[:12] }}…</code>
-      <button id="new-session" type="button" class="ghost">Cuộc trò chuyện mới</button>
+    <div class="peer">
+      {{ ui.avatar(peer, 'sm') }}
+      <div>
+        <strong>{{ peer.full_name }}</strong>
+        <span class="hint small">
+          {{ flag(peer.native_language) }} {{ peer.native_language or '—' }}
+          → {{ flag(peer.learning_language) }} {{ peer.learning_language or '—' }}
+          · {{ total }} tin nhắn
+        </span>
+        <span class="small">
+          <span class="online" id="peer-online" {% if not peer_online %}hidden{% endif %}>● Đang hoạt động</span>
+          <span class="typing" id="peer-typing" {% if not peer_typing %}hidden{% endif %}>đang nhập…</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="chat-tools">
+      <form class="search-form" method="get" action="{{ url_for('chat_page', peer_id=peer.id) }}">
+        <input type="search" name="q" value="{{ search }}" maxlength="100" placeholder="Tìm trong hội thoại…">
+        <button type="submit" class="btn ghost">Tìm</button>
+        {% if search %}<a class="btn ghost" href="{{ url_for('chat_page', peer_id=peer.id) }}">Xoá lọc</a>{% endif %}
+      </form>
+      <a class="btn ghost" href="{{ url_for('inbox_page') }}">← Trò chuyện</a>
     </div>
   </div>
 
-  <div id="messages" class="messages">
-    {% for row in history %}
-      <div class="msg {{ 'msg-user' if row['role'] == 'user' else 'msg-assistant' }}">
-        <div class="who">{{ 'Bạn' if row['role'] == 'user' else ('Hệ thống' if row['role'] == 'system' else 'AI') }}</div>
-        <div class="text">{{ row['message'] }}</div>
-      </div>
-    {% endfor %}
-    {% if not history %}
-      <p class="empty">Chưa có tin nhắn nào. Hãy bắt đầu trò chuyện.</p>
+  {% if search %}
+    <p class="hint small">Đang lọc theo “{{ search }}” — {{ messages|length }} tin nhắn khớp.</p>
+  {% endif %}
+
+  <div class="messages" id="messages"
+       data-peer="{{ peer.id }}" data-me="{{ g.user.id }}"
+       data-last-id="{{ last_id }}" data-first-id="{{ first_id }}"
+       data-has-more="{{ '1' if has_more else '0' }}"
+       data-peer-last-read="{{ peer_last_read }}"
+       data-typing="{{ '1' if peer_typing else '0' }}">
+    <div class="load-more-wrap">
+      <button type="button" class="btn ghost" id="load-more" {% if not has_more %}hidden{% endif %}>
+        Tải tin cũ hơn
+      </button>
+    </div>
+
+    <div id="bubbles">
+      {% for message in messages %}{{ ui.message_bubble(message, g.user.id) }}{% endfor %}
+    </div>
+
+    {% if not messages %}
+      <p class="empty" id="empty-chat">
+        {% if search %}Không tìm thấy tin nhắn nào khớp.{% else %}Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên 👋{% endif %}
+      </p>
     {% endif %}
   </div>
 
-  <form id="chat-form" class="composer">
-    <textarea id="chat-input" rows="2" placeholder="Nhập tin nhắn… (Enter để gửi, Shift+Enter xuống dòng)" required></textarea>
-    <button id="send-btn" type="submit">Gửi</button>
+  <div class="compose-banner" id="compose-banner" hidden>
+    <span id="banner-text"></span>
+    <button type="button" class="mini" id="banner-cancel">Huỷ</button>
+  </div>
+
+  <form class="composer" id="chat-form">
+    <textarea id="chat-input" rows="2" maxlength="2000"
+              placeholder="Nhập tin nhắn rồi nhấn Enter (Shift + Enter để xuống dòng)…"></textarea>
+    <button type="submit" class="btn" id="send-btn">Gửi</button>
   </form>
-  <p class="hint">Mọi tin nhắn và số liệu token/độ trễ/băng thông đều được ghi vào MySQL.</p>
+
+  <p class="hint small">
+    Tin nhắn nằm trong bảng <code>messages</code>; trạng thái đã đọc trong <code>chat_states</code>;
+    tín hiệu đang nhập trong <code>typing_state</code>. Trang tự làm mới mỗi 3 giây.
+  </p>
+  <p class="hint small" id="chat-error" hidden></p>
 </section>
+{% endblock %}
 
+{% block scripts %}
 <script>
-const form = document.getElementById('chat-form');
-const input = document.getElementById('chat-input');
-const list = document.getElementById('messages');
-const sendBtn = document.getElementById('send-btn');
+// Giao diện dựng bong bóng ở đây phải khớp macro message_bubble trong _macros.html
+(function () {
+  "use strict";
+  var box = document.getElementById("messages");
+  var list = document.getElementById("bubbles");
+  var form = document.getElementById("chat-form");
+  var input = document.getElementById("chat-input");
+  var sendBtn = document.getElementById("send-btn");
+  var loadMore = document.getElementById("load-more");
+  var banner = document.getElementById("compose-banner");
+  var bannerText = document.getElementById("banner-text");
+  var bannerCancel = document.getElementById("banner-cancel");
+  var typingEl = document.getElementById("peer-typing");
+  var onlineEl = document.getElementById("peer-online");
+  var errorEl = document.getElementById("chat-error");
 
-function addMessage(kind, who, text, meta) {
-  const empty = list.querySelector('.empty');
-  if (empty) empty.remove();
-  const box = document.createElement('div');
-  box.className = 'msg ' + (kind === 'user' ? 'msg-user' : kind === 'error' ? 'msg-error' : 'msg-assistant');
-  const head = document.createElement('div');
-  head.className = 'who';
-  head.textContent = who;
-  const body = document.createElement('div');
-  body.className = 'text';
-  body.textContent = text;          // textContent: không render HTML -> chống XSS
-  box.append(head, body);
-  if (meta) {
-    const info = document.createElement('div');
-    info.className = 'meta';
-    info.textContent = meta;
-    box.append(info);
+  var peerId = box.dataset.peer;
+  var meId = Number(box.dataset.me);
+  var lastId = Number(box.dataset.lastId || 0);
+  var firstId = Number(box.dataset.firstId || 0);
+  var peerLastRead = Number(box.dataset.peerLastRead || 0);
+  var POLL_MS = 3000;
+  var mode = "send";
+  var editId = null;
+  var replyTo = null;
+  var lastTypingAt = 0;
+
+  function headers() {
+    return {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": window.webchatCsrfToken(),
+      Accept: "application/json"
+    };
   }
-  list.append(box);
-  list.scrollTop = list.scrollHeight;
-}
 
-function usageText(u) {
-  if (!u) return '';
-  return `${u.provider}/${u.model} · ${u.total_tokens} token · ${u.latency_ms} ms · `
-       + `${((u.request_size_bytes + u.response_size_bytes) / 1024).toFixed(1)} KB`;
-}
+  function call(path, options) {
+    options = options || {};
+    options.headers = headers();
+    return fetch(path, options);
+  }
 
-async function send() {
-  const message = input.value.trim();
-  if (!message) return;
-  addMessage('user', 'Bạn', message);
-  input.value = '';
-  input.focus();
-  sendBtn.disabled = true;
-  try {
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({message}),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (data.status === 'success') {
-      addMessage('assistant', 'AI', data.reply, usageText(data.usage));
-    } else {
-      addMessage('error', 'Lỗi', data.error || `HTTP ${res.status}`, usageText(data.usage));
+  function showError(text) {
+    errorEl.textContent = "Lỗi: " + text;
+    errorEl.hidden = false;
+  }
+
+  function signature(message) {
+    return [
+      String(message.sender_id),
+      message.deleted ? "" : message.body,
+      message.edited ? "1" : "0",
+      message.deleted ? "1" : "0",
+      String(message.reply_to ? message.reply_to.id : 0)
+    ].join("|");
+  }
+
+  function currentSignature(node) {
+    if (node.dataset.signature) return node.dataset.signature;
+    var body = node.dataset.deleted === "1" ? "" : node.querySelector(".text").textContent;
+    return [node.dataset.sender, body, node.dataset.edited, node.dataset.deleted,
+            node.dataset.reply].join("|");
+  }
+
+  function bubble(message) {
+    var mine = message.sender_id === meId;
+    var el = document.createElement("div");
+    el.className = "msg " + (mine ? "msg-me" : "msg-them") + (message.deleted ? " is-deleted" : "");
+    el.dataset.id = message.id;
+    el.dataset.sender = message.sender_id;
+    el.dataset.edited = message.edited ? "1" : "0";
+    el.dataset.deleted = message.deleted ? "1" : "0";
+    el.dataset.reply = message.reply_to ? message.reply_to.id : 0;
+    el.dataset.signature = signature(message);
+
+    if (message.reply_to) {
+      var quote = document.createElement("div");
+      quote.className = "reply-quote";
+      var who = document.createElement("span");
+      who.className = "reply-who";
+      who.textContent = message.reply_to.sender_id === meId ? "Bạn" : "Họ";
+      var quoted = document.createElement("span");
+      quoted.className = "reply-text";
+      quoted.textContent = message.reply_to.deleted ? "Tin nhắn đã bị thu hồi" : message.reply_to.body;
+      quote.append(who, quoted);
+      el.append(quote);
     }
-  } catch (err) {
-    addMessage('error', 'Lỗi', 'Không gọi được server: ' + err.message);
-  } finally {
-    sendBtn.disabled = false;
+
+    var text = document.createElement("div");
+    text.className = "text";
+    text.textContent = message.deleted ? "Tin nhắn đã bị thu hồi" : message.body;
+
+    var meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = message.created_at_display || "";
+    if (message.edited) {
+      var edited = document.createElement("span");
+      edited.className = "edited-mark";
+      edited.textContent = "· đã chỉnh sửa";
+      meta.append(edited);
+    }
+    var seen = document.createElement("span");
+    seen.className = "seen-mark";
+    seen.textContent = "· Đã xem";
+    seen.hidden = true;
+    meta.append(seen);
+
+    el.append(text, meta);
+
+    if (!message.deleted) {
+      var actions = document.createElement("div");
+      actions.className = "msg-actions";
+      actions.append(actionButton("act-reply", "Trả lời"));
+      if (mine) {
+        actions.append(actionButton("act-edit", "Sửa"), actionButton("act-del", "Thu hồi"));
+      }
+      el.append(actions);
+    }
+    return el;
+  }
+
+  function actionButton(cls, label) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "mini " + cls;
+    button.textContent = label;
+    return button;
+  }
+
+  function atBottom() { return box.scrollHeight - box.scrollTop - box.clientHeight < 60; }
+  function scrollDown() { box.scrollTop = box.scrollHeight; }
+
+  function dropEmptyState() {
+    var empty = document.getElementById("empty-chat");
+    if (empty) empty.remove();
+  }
+
+  function existing(id) {
+    return list.querySelector('.msg[data-id="' + id + '"]');
+  }
+
+  // Chèn tin mới; trả về true nếu thật sự thêm vào
+  function append(message) {
+    var node = existing(message.id);
+    if (node) { sync(node, message); return false; }
+    dropEmptyState();
+    var wasAtBottom = atBottom();
+    list.append(bubble(message));
+    if (message.id > lastId) lastId = message.id;
+    if (message.id < firstId || !firstId) firstId = message.id;
+    if (wasAtBottom) scrollDown();
+    return true;
+  }
+
+  function prepend(message) {
+    if (existing(message.id)) return false;
+    dropEmptyState();
+    list.prepend(bubble(message));
+    if (message.id < firstId || !firstId) firstId = message.id;
+    if (message.id > lastId) lastId = message.id;
+    return true;
+  }
+
+  // Cập nhật bong bóng đã có khi tin bị sửa / thu hồi
+  function sync(node, message) {
+    if (currentSignature(node) === signature(message)) return;
+    node.replaceWith(bubble(message));
+  }
+
+  function syncExisting(message) {
+    var node = existing(message.id);
+    if (node) sync(node, message);
+  }
+
+  function setTyping(isTyping) { typingEl.hidden = !isTyping; }
+  function setOnline(isOnline) { onlineEl.hidden = !isOnline; }
+
+  // Hiện "Đã xem" ở tin cuối cùng mà người kia đã đọc
+  function applySeen(peerLastReadId) {
+    if (peerLastReadId) peerLastRead = peerLastReadId;
+    var mine = [].slice.call(list.querySelectorAll(".msg-me"));
+    mine.forEach(function (node) {
+      node.classList.toggle("seen", Number(node.dataset.id) <= peerLastRead);
+    });
+    list.querySelectorAll(".seen-mark").forEach(function (mark) { mark.hidden = true; });
+    var seenNodes = mine.filter(function (node) { return node.classList.contains("seen"); });
+    if (seenNodes.length) {
+      var mark = seenNodes[seenNodes.length - 1].querySelector(".seen-mark");
+      if (mark) mark.hidden = false;
+    }
+  }
+
+  function clearComposeState() {
+    mode = "send";
+    editId = null;
+    replyTo = null;
+    banner.hidden = true;
+    sendBtn.textContent = "Gửi";
+  }
+
+  function startReply(node) {
+    var text = node.querySelector(".text").textContent;
+    replyTo = { id: Number(node.dataset.id), text: text.slice(0, 80) };
+    mode = "send";
+    editId = null;
+    bannerText.textContent = "Đang trả lời: " + replyTo.text;
+    banner.hidden = false;
     input.focus();
   }
-}
 
-form.addEventListener('submit', (e) => { e.preventDefault(); send(); });
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-});
-document.getElementById('new-session').addEventListener('click', async () => {
-  await fetch('/api/session', {method: 'POST'});
-  list.innerHTML = '<p class="empty">Đã mở cuộc trò chuyện mới. Hãy bắt đầu trò chuyện.</p>';
-});
+  function startEdit(node) {
+    mode = "edit";
+    editId = Number(node.dataset.id);
+    replyTo = null;
+    input.value = node.querySelector(".text").textContent === "Tin nhắn đã bị thu hồi"
+      ? "" : node.querySelector(".text").textContent;
+    bannerText.textContent = "Đang sửa tin nhắn #" + editId;
+    banner.hidden = false;
+    sendBtn.textContent = "Lưu";
+    input.focus();
+  }
+
+  function doDelete(id) {
+    call("/api/messages/" + peerId + "/" + id, { method: "DELETE" })
+      .then(function (res) { return res.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        if (data.message) syncExisting(data.message);
+        else showError(data.error || "không thu hồi được tin nhắn");
+      })
+      .catch(function (err) { showError(err.message); });
+  }
+
+  function poll() {
+    call("/api/messages/" + peerId + "?after=" + lastId)
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        var added = 0;
+        (data.messages || []).forEach(function (message) { if (append(message)) added += 1; });
+        (data.recent || []).forEach(syncExisting);
+        if (added) {
+          call("/api/messages/" + peerId + "/read", { method: "POST" }).catch(function () {});
+        }
+        setTyping(data.peer_typing);
+        setOnline(data.peer_online);
+        applySeen(data.peer_last_read_id);
+      })
+      .catch(function () { /* mất mạng: thử lại ở nhịp sau */ });
+  }
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var body = input.value.trim();
+    if (!body) return;
+
+    var editing = mode === "edit" && editId;
+    var url = editing
+      ? "/api/messages/" + peerId + "/" + editId
+      : "/api/messages/" + peerId;
+    var payload = { body: body };
+    if (!editing && replyTo) payload.reply_to = replyTo.id;
+
+    input.value = "";
+    sendBtn.disabled = true;
+    call(url, { method: editing ? "PATCH" : "POST", body: JSON.stringify(payload) })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; })
+          .then(function (data) { return { ok: res.ok, data: data }; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data.message) {
+          showError(result.data.error || "không gửi được tin nhắn");
+          return;
+        }
+        if (editing) syncExisting(result.data.message);
+        else append(result.data.message);
+        errorEl.hidden = true;
+        clearComposeState();
+      })
+      .catch(function (err) { showError(err.message); })
+      .then(function () { sendBtn.disabled = false; input.focus(); });
+  });
+
+  list.addEventListener("click", function (event) {
+    var button = event.target.closest("button");
+    if (!button) return;
+    var node = button.closest(".msg");
+    if (!node) return;
+    if (button.classList.contains("act-reply")) startReply(node);
+    else if (button.classList.contains("act-edit")) startEdit(node);
+    else if (button.classList.contains("act-del")) doDelete(Number(node.dataset.id));
+  });
+
+  bannerCancel.addEventListener("click", function () {
+    input.value = "";
+    clearComposeState();
+    input.focus();
+  });
+
+  input.addEventListener("input", function () {
+    var now = Date.now();
+    if (now - lastTypingAt < 3000) return;  // chỉ báo tối đa mỗi 3 giây
+    lastTypingAt = now;
+    call("/api/typing/" + peerId, { method: "POST" }).catch(function () {});
+  });
+
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  if (!box.dataset.hasMore || box.dataset.hasMore === "0") loadMore.hidden = true;
+  loadMore.addEventListener("click", function () {
+    call("/api/messages/" + peerId + "?before=" + firstId)
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        var previousHeight = box.scrollHeight;
+        data.messages.slice().reverse().forEach(prepend);
+        loadMore.hidden = !data.has_more;
+        box.scrollTop += box.scrollHeight - previousHeight;  // giữ nguyên vị trí đang xem
+      })
+      .catch(function (err) { showError(err.message); });
+  });
+
+  setTyping(box.dataset.typing === "1");
+  applySeen(peerLastRead);
+  scrollDown();
+  setInterval(poll, POLL_MS);
+})();
 </script>
 {% endblock %}

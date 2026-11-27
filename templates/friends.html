@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Bạn bè — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <h1>Bạn bè của bạn <span class="count">{{ friends|length }}</span></h1>
+    <a class="btn ghost" href="{{ url_for('notifications_page') }}">Lời mời kết bạn</a>
+  </div>
+
+  {% if friends %}
+    <div class="grid grid-4">
+      {% for friend in friends %}{{ ui.friend_card(friend) }}{% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Bạn chưa kết nối với ai. Vào <a href="{{ url_for('home_page') }}">trang chủ</a> để gửi lời mời.</p>
+  {% endif %}
+</section>
+{% endblock %}
