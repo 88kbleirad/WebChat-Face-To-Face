@@ -33,7 +33,14 @@ def test_required_tables_exist():
     finally:
         conn.close()
     tables = {r[0] for r in rows}
-    assert {"users", "friend_requests", "messages", "chat_states", "typing_state"} <= tables
+    assert {
+        "users",
+        "friend_requests",
+        "messages",
+        "message_reactions",
+        "chat_states",
+        "typing_state",
+    } <= tables
 
 
 def _columns(conn, table):
@@ -158,6 +165,20 @@ def test_typing_state_columns_types():
     assert cols["typing_at"]["nullable"] == "NO"
 
 
+def test_message_reactions_columns_types():
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "message_reactions")
+    finally:
+        conn.close()
+
+    assert set(cols) == {"message_id", "user_id", "emoji", "created_at"}
+    assert cols["emoji"]["type"] == "varchar(16)"
+    assert cols["emoji"]["nullable"] == "NO"
+    assert cols["message_id"]["nullable"] == "NO"
+    assert cols["user_id"]["nullable"] == "NO"
+
+
 def _indexes(conn, table):
     rows = _exec(
         conn,
@@ -203,6 +224,18 @@ def test_chat_state_indexes():
     assert typing["PRIMARY"] == "user_id"
 
 
+def test_message_reaction_indexes():
+    conn = _admin_connect()
+    try:
+        reactions = _indexes(conn, "message_reactions")
+    finally:
+        conn.close()
+
+    # Một người một cảm xúc cho mỗi tin: khoá chính chính là chống trùng
+    assert reactions["PRIMARY"] == "message_id,user_id"
+    assert reactions["idx_message_reactions_user"] == "user_id"
+
+
 def test_foreign_keys():
     conn = _admin_connect()
     try:
@@ -224,6 +257,8 @@ def test_foreign_keys():
     assert ("messages", "user_b_id", "users") in pairs
     assert ("messages", "sender_id", "users") in pairs
     assert ("messages", "reply_to_id", "messages") in pairs
+    assert ("message_reactions", "message_id", "messages") in pairs
+    assert ("message_reactions", "user_id", "users") in pairs
     assert ("chat_states", "user_id", "users") in pairs
     assert ("chat_states", "peer_id", "users") in pairs
     assert ("typing_state", "user_id", "users") in pairs

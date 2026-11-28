@@ -82,7 +82,14 @@ def test_fetch_messages_between_rejects_bad_date():
 
 def test_fetch_table_sizes_lists_every_table():
     rows = {row["table_name"]: row for row in db.fetch_table_sizes()}
-    assert set(rows) == {"users", "friend_requests", "messages", "chat_states", "typing_state"}
+    assert set(rows) == {
+        "users",
+        "friend_requests",
+        "messages",
+        "message_reactions",
+        "chat_states",
+        "typing_state",
+    }
     for row in rows.values():
         assert row["total_kb"] >= 0
         assert int(row["data_length"]) >= 0

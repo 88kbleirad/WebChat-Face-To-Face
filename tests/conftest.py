@@ -33,7 +33,14 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 
 import db  # noqa: E402
 
-TABLES = ("messages", "chat_states", "typing_state", "friend_requests", "users")
+TABLES = (
+    "message_reactions",
+    "messages",
+    "chat_states",
+    "typing_state",
+    "friend_requests",
+    "users",
+)
 
 
 def _admin_connect():

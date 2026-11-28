@@ -1,12 +1,13 @@
 -- Schema cơ sở dữ liệu cho WebChat (Flask + MySQL)
 -- Chạy: mysql -u root < schema.sql (hoặc import qua phpMyAdmin)
 --
--- Năm bảng:
---   users           : tài khoản + hồ sơ học ngôn ngữ
---   friend_requests : lời mời kết bạn (pending / accepted / rejected)
---   messages        : tin nhắn giữa hai người dùng (có trả lời / sửa / thu hồi)
---   chat_states     : con trỏ "đã đọc đến tin nhắn nào" của từng người trong từng cặp
---   typing_state    : tín hiệu "đang nhập..." (mỗi người một dòng, tự hết hạn theo thời gian)
+-- Sáu bảng:
+--   users             : tài khoản + hồ sơ học ngôn ngữ
+--   friend_requests   : lời mời kết bạn (pending / accepted / rejected)
+--   messages          : tin nhắn giữa hai người dùng (có trả lời / sửa / thu hồi)
+--   message_reactions : cảm xúc (emoji) của từng người cho từng tin nhắn
+--   chat_states       : con trỏ "đã đọc đến tin nhắn nào" của từng người trong từng cặp
+--   typing_state      : tín hiệu "đang nhập..." (mỗi người một dòng, tự hết hạn theo thời gian)
 
 CREATE DATABASE IF NOT EXISTS webchat_db
   CHARACTER SET utf8mb4
@@ -75,6 +76,22 @@ CREATE TABLE IF NOT EXISTS messages (
   CONSTRAINT fk_messages_reply
     FOREIGN KEY (reply_to_id) REFERENCES messages (id) ON DELETE SET NULL,
   CONSTRAINT chk_messages_pair_order CHECK (user_a_id < user_b_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Cảm xúc cho tin nhắn: mỗi người chỉ có MỘT cảm xúc cho mỗi tin nhắn, nên khoá chính
+-- (message_id, user_id) vừa chống trùng tự nhiên vừa cho phép "thả emoji khác = đổi".
+-- Chỉ hai người trong hội thoại được thả (db.set_reaction kiểm tra), nên mỗi tin tối đa 2 dòng.
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id INT NOT NULL,
+  user_id    INT NOT NULL,
+  emoji      VARCHAR(16) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (message_id, user_id),
+  INDEX idx_message_reactions_user (user_id),
+  CONSTRAINT fk_message_reactions_message
+    FOREIGN KEY (message_id) REFERENCES messages (id) ON DELETE CASCADE,
+  CONSTRAINT fk_message_reactions_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Con trỏ đã đọc: mỗi người có một dòng cho mỗi người bạn đã mở hội thoại
