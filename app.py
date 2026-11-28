@@ -400,6 +400,7 @@ def signup_submit():
     password2 = request.form.get("password2") or ""
 
     try:
+        db.reject_nul(password, "Mật khẩu")
         if password != password2:
             raise ValueError("Mật khẩu nhập lại không khớp.")
         if len(password) < db.PASSWORD_MIN_LEN:
@@ -463,6 +464,21 @@ def _record_login_failure(key: tuple[str, str]) -> None:
     _login_failures.setdefault(key, []).append(_now())
 
 
+def _password_cannot_match(password: str) -> bool:
+    """Mật khẩu nhập vào chắc chắn không khớp mật khẩu đã lưu → từ chối trước khi băm.
+
+    Lý do: ``check_password_hash`` bỏ qua ký tự NUL ở cuối (``"đúng\\x00"`` vẫn khớp), và
+    mật khẩu lưu trong DB luôn ≤ ``PASSWORD_MAX_LEN`` nên băm chuỗi dài hơn là việc vô ích.
+    """
+    if len(password) > db.PASSWORD_MAX_LEN:
+        return True
+    try:
+        db.reject_nul(password, "Mật khẩu")
+    except ValueError:
+        return True
+    return False
+
+
 @app.post("/login")
 def login_submit():
     """Kiểm tra email/mật khẩu và mở phiên đăng nhập."""
@@ -482,7 +498,13 @@ def login_submit():
     except ValueError:
         user = None
 
-    if user is None or not check_password_hash(user["password_hash"], password):
+    # Mật khẩu chứa NUL hoặc dài quá giới hạn thì chắc chắn sai: trả 401 y như sai mật khẩu,
+    # không băm và không nói lý do cho người dùng.
+    if (
+        _password_cannot_match(password)
+        or user is None
+        or not check_password_hash(user["password_hash"], password)
+    ):
         _record_login_failure(key)
         flash("Email hoặc mật khẩu không đúng.", "error")
         return render_template("login.html", form={"email": email}), 401
@@ -708,6 +730,8 @@ def password_submit():
 
     stored = db.get_password_hash(g.user["id"])
     try:
+        db.reject_nul(current, "Mật khẩu hiện tại")
+        db.reject_nul(new, "Mật khẩu mới")
         if stored is None or not check_password_hash(stored, current):
             raise ValueError("Mật khẩu hiện tại không đúng.")
         if new != confirm:

@@ -211,6 +211,17 @@ def connection_scope() -> Iterator[MySQLConnectionAbstract]:
 # --------------------------------------------------------------------------- #
 # Kiểm tra dữ liệu đầu vào
 # --------------------------------------------------------------------------- #
+def reject_nul(value: str, name: str) -> str:
+    """Từ chối ký tự NUL trong dữ liệu người dùng gửi lên (MySQL/HTML không dùng được).
+
+    Raises:
+        ValueError: Chuỗi chứa ``\\x00`` (kể cả ở giữa hoặc cuối).
+    """
+    if "\x00" in value:
+        raise ValueError(f"{name} không được chứa ký tự NUL.")
+    return value
+
+
 def _check_str(value: Any, name: str, max_len: int, allow_empty: bool = False) -> str:
     """Kiểm tra chuỗi có độ dài nằm trong giới hạn cột."""
     # ValueError (không phải TypeError) là hợp đồng lỗi dữ liệu của module này
@@ -218,6 +229,7 @@ def _check_str(value: Any, name: str, max_len: int, allow_empty: bool = False) -
         raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")  # noqa: TRY004
     if not allow_empty and value == "":
         raise ValueError(f"{name} không được để rỗng.")
+    reject_nul(value, name)
     if len(value) > max_len:
         raise ValueError(f"{name} tối đa {max_len} ký tự, nhận {len(value)} ký tự.")
     return value
@@ -232,6 +244,7 @@ def _check_optional_str(value: Any, name: str, max_len: int) -> str | None:
     value = value.strip()
     if value == "":
         return None
+    reject_nul(value, name)
     if len(value) > max_len:
         raise ValueError(f"{name} tối đa {max_len} ký tự, nhận {len(value)} ký tự.")
     return value
@@ -242,6 +255,7 @@ def _check_text(value: Any, name: str) -> str:
     # ValueError (không phải TypeError) là hợp đồng lỗi dữ liệu của module này
     if not isinstance(value, str):
         raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")  # noqa: TRY004
+    reject_nul(value, name)
     size = len(value.encode("utf-8"))
     if size > MAX_TEXT_BYTES:
         raise ValueError(f"{name} tối đa {MAX_TEXT_BYTES} byte (cột TEXT), nhận {size} byte.")
