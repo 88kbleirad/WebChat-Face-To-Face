@@ -64,7 +64,6 @@ app.config.update(
 CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
 RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để thấy tin sửa/thu hồi)
 RECOMMEND_LIMIT = 12  # số gợi ý người học mới
-TABLE_LIMIT = 50  # số dòng tin nhắn hiển thị trên dashboard
 CHART_DAYS = 7  # khoảng ngày mặc định của dashboard
 ONLINE_WINDOW = timedelta(minutes=5)  # coi là "đang hoạt động" nếu thấy trong 5 phút
 
@@ -183,17 +182,43 @@ def _load_current_user() -> Any:
     return None
 
 
+def _login_redirect() -> Any:
+    """Phản hồi khi chưa đăng nhập: JSON 401 cho ``/api/*``, còn lại chuyển về /login."""
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Bạn cần đăng nhập để tiếp tục."}), 401
+    if request.method == "POST":
+        flash("Hãy đăng nhập để tiếp tục.", "error")
+    return redirect(url_for("login_page"))
+
+
 def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
     """Chỉ cho phép truy cập khi đã đăng nhập."""
 
     @wraps(view)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if g.user is None:
-            if request.path.startswith("/api/"):
-                return jsonify({"error": "Bạn cần đăng nhập để tiếp tục."}), 401
-            if request.method == "POST":
-                flash("Hãy đăng nhập để tiếp tục.", "error")
-            return redirect(url_for("login_page"))
+            return _login_redirect()
+        return view(*args, **kwargs)
+
+    return wrapper
+
+
+def admin_required(view: Callable[..., Any]) -> Callable[..., Any]:
+    """Chỉ tài khoản ``role = 'admin'``.
+
+    Chưa đăng nhập thì chuyển về /login (như login_required), đã đăng nhập nhưng
+    không phải admin thì trả 403 — trang thống kê không lộ dữ liệu cho người thường.
+    """
+
+    @wraps(view)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if g.user is None:
+            return _login_redirect()
+        if g.user.get("role") != "admin":
+            return render_template(
+                "error.html",
+                message="Chỉ quản trị viên mới xem được trang thống kê cơ sở dữ liệu.",
+            ), 403
         return view(*args, **kwargs)
 
     return wrapper
@@ -817,37 +842,37 @@ def _top_senders_chart(df: pd.DataFrame, top: int = 5) -> str:
 
 
 @app.get("/dashboard")
-@login_required
+@admin_required
 def dashboard():
-    """Bảng điều khiển quản trị CSDL: lọc theo khoảng ngày, thẻ số liệu, biểu đồ, bảng."""
+    """Bảng điều khiển quản trị CSDL: thẻ số liệu, biểu đồ, kích thước bảng.
+
+    Chỉ tài khoản ``role = 'admin'`` vào được, và trang KHÔNG bao giờ hiển thị
+    nội dung tin nhắn (``body`` không được đọc lên khỏi MySQL, chỉ có số liệu tổng hợp).
+    """
     today = date.today()
     default_start = today - timedelta(days=CHART_DAYS - 1)
     start = request.args.get("start_date") or default_start.isoformat()
     end = request.args.get("end_date") or today.isoformat()
 
     try:
-        df = db.fetch_messages_between(start, end)
+        df = db.fetch_messages_between(start, end, with_body=False)
         date_error = None
     except ValueError as e:
         date_error = str(e)
         start, end = default_start.isoformat(), today.isoformat()
-        df = db.fetch_messages_between(start, end)
+        df = db.fetch_messages_between(start, end, with_body=False)
 
     charts: dict[str, str] = {}
     if not df.empty:
         charts["daily"] = _daily_chart(df)
         charts["senders"] = _top_senders_chart(df)
 
+    # Bảng chỉ gồm số liệu tổng hợp theo người gửi — không có nội dung tin nhắn nào
+    total = len(df)
     rows = [
-        {
-            "created_at": row["created_at"].strftime("%d/%m/%Y %H:%M:%S")
-            if hasattr(row["created_at"], "strftime")
-            else str(row["created_at"]),
-            "sender_name": row["sender_name"],
-            "body": row["body"][:120] + ("…" if len(row["body"]) > 120 else ""),
-        }
-        for row in df.head(TABLE_LIMIT).to_dict("records")
-    ]
+        {"sender_name": name, "count": int(count), "share": round(100 * count / total, 1)}
+        for name, count in df.groupby("sender_name").size().sort_values(ascending=False).items()
+    ] if total else []
 
     return render_template(
         "dashboard.html",

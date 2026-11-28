@@ -8,7 +8,7 @@ import os
 import re
 
 import pytest
-from conftest import TEST_DB, count_rows, make_user
+from conftest import TEST_DB, count_rows, make_admin, make_user
 
 import app as webapp
 import db
@@ -304,7 +304,8 @@ def test_friend_request_accept_chat_and_dashboard(client):
     data = client.get(f"/api/messages/{binh['id']}?after={sent['id']}").get_json()
     assert [m["body"] for m in data["messages"]] == ["Chào An 👋"]
 
-    # dashboard có số liệu + biểu đồ + kích thước bảng
+    # dashboard có số liệu + biểu đồ + kích thước bảng (chỉ admin mới vào được)
+    make_admin(an["id"])
     dash = client.get("/dashboard")
     body = dash.get_data(as_text=True)
     assert dash.status_code == 200
@@ -397,7 +398,8 @@ def test_database_error_returns_503_page(client):
 
 
 def test_dashboard_rejects_bad_date_range(client):
-    make_user("an@example.com", "Nguyễn Văn An")
+    an = make_user("an@example.com", "Nguyễn Văn An")
+    make_admin(an["id"])
     _login(client, "an@example.com")
     resp = client.get("/dashboard?start_date=2026-13-99&end_date=abc")
     assert resp.status_code == 200

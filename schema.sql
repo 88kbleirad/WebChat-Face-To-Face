@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   id                INT AUTO_INCREMENT PRIMARY KEY,
   email             VARCHAR(190) NOT NULL,
   password_hash     VARCHAR(255) NOT NULL,
+  role              ENUM('user', 'admin') NOT NULL DEFAULT 'user',
   full_name         VARCHAR(120) NOT NULL,
   bio               TEXT NULL,
   location          VARCHAR(120) NULL,

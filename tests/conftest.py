@@ -155,3 +155,11 @@ def be_friends(sender_id: int, recipient_id: int) -> int:
     request_id = db.send_friend_request(sender_id, recipient_id)
     assert db.accept_friend_request(recipient_id, request_id)
     return request_id
+
+
+def make_admin(user_id: int) -> None:
+    """Nâng một người dùng lên ``role = 'admin'`` (dashboard chỉ admin mới vào được)."""
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(f"UPDATE `{TEST_DB}`.users SET role = 'admin' WHERE id = %s", (user_id,))
+        conn.commit()
+        assert cursor.rowcount == 1, f"không tìm thấy người dùng id={user_id}"

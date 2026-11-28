@@ -34,7 +34,9 @@
       <a class="navlink {{ 'active' if request.endpoint == 'notifications_page' }}" href="{{ url_for('notifications_page') }}">
         Thông báo<span class="badge" id="notif-badge" hidden></span>
       </a>
-      <a class="navlink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}">Thống kê</a>
+      {% if g.user.role == 'admin' %}
+        <a class="navlink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}">Thống kê</a>
+      {% endif %}
     </nav>
 
     <div class="topbar-right">

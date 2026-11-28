@@ -63,6 +63,7 @@ def test_users_columns_types():
         "id",
         "email",
         "password_hash",
+        "role",
         "full_name",
         "bio",
         "location",
@@ -75,6 +76,9 @@ def test_users_columns_types():
     }
     assert cols["email"]["type"] == "varchar(190)"
     assert cols["password_hash"]["type"] == "varchar(255)"
+    assert cols["role"]["type"] == "enum('user','admin')"
+    assert (cols["role"]["default"] or "").strip("'") == "user"
+    assert cols["role"]["nullable"] == "NO"
     assert cols["full_name"]["type"] == "varchar(120)"
     assert cols["bio"]["type"] == "text"
     assert cols["is_onboarded"]["type"] == "tinyint(1)"

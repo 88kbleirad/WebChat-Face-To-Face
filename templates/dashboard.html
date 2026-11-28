@@ -67,16 +67,18 @@
   </section>
 
   <section class="panel">
-    <h1>Tin nhắn trong khoảng lọc</h1>
+    <h1>Người gửi nhiều tin nhất</h1>
     <table>
-      <thead><tr><th>Thời gian</th><th>Người gửi</th><th>Nội dung</th></tr></thead>
+      <thead><tr><th>Người gửi</th><th>Số tin nhắn</th><th>Tỉ lệ trong khoảng lọc</th></tr></thead>
       <tbody>
         {% for row in rows %}
-          <tr><td>{{ row.created_at }}</td><td>{{ row.sender_name }}</td><td>{{ row.body }}</td></tr>
+          <tr><td>{{ row.sender_name }}</td><td>{{ "{:,}".format(row.count) }}</td><td>{{ row.share }}%</td></tr>
         {% endfor %}
       </tbody>
     </table>
-    <p class="hint small">Hiển thị {{ rows|length }} tin nhắn mới nhất trong khoảng lọc.</p>
+    <p class="hint small">
+      Trang thống kê chỉ hiển thị số liệu tổng hợp — không hiển thị nội dung tin nhắn của người dùng.
+    </p>
   </section>
 {% endif %}
 {% endblock %}

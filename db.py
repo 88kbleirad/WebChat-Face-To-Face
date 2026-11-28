@@ -63,6 +63,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 USER_FIELDS = (
     "id",
     "full_name",
+    "role",
     "bio",
     "location",
     "native_language",
@@ -1023,23 +1024,26 @@ def fetch_user_names(user_ids: list[int] | set[int] | tuple[int, ...]) -> dict[i
 def fetch_messages_between(
     start_date: str | date | datetime | None = None,
     end_date: str | date | datetime | None = None,
+    with_body: bool = True,
 ) -> pd.DataFrame:
     """Đọc tin nhắn trong khoảng ngày thành pandas DataFrame (kèm tên người gửi).
 
     Args:
         start_date: Lọc từ ngày này (YYYY-MM-DD, bao gồm cả ngày). None = không lọc.
         end_date: Lọc đến hết ngày này (YYYY-MM-DD, bao gồm cả ngày). None = không lọc.
+        with_body: False thì KHÔNG đọc cột ``body`` (dashboard chỉ cần số liệu tổng hợp,
+            nhờ vậy nội dung tin nhắn không bao giờ rời khỏi MySQL vì trang thống kê).
 
     Returns:
-        DataFrame các cột: id, sender_id, sender_name, user_a_id, user_b_id,
-        body, created_at — sắp xếp mới nhất trước.
+        DataFrame các cột: id, sender_id, user_a_id, user_b_id (và body nếu with_body),
+        created_at — sắp xếp mới nhất trước.
     """
     # Không JOIN trong truy vấn này: so sánh trực tiếp trên created_at để dùng
     # index idx_messages_created_at (JOIN sẽ khiến optimizer chọn index khác).
-    query = (
-        "SELECT id, sender_id, user_a_id, user_b_id, body, created_at FROM messages "
-        "WHERE deleted_at IS NULL"
-    )
+    columns = "id, sender_id, user_a_id, user_b_id, created_at"
+    if with_body:
+        columns += ", body"
+    query = f"SELECT {columns} FROM messages WHERE deleted_at IS NULL"
     params: list[Any] = []
 
     if start_date is not None:
