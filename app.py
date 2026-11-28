@@ -769,6 +769,23 @@ def _json_object() -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _text_field(payload: dict[str, Any], name: str) -> str:
+    """Đọc một trường văn bản trong thân JSON, đã cắt khoảng trắng hai đầu.
+
+    Thiếu trường hoặc ``null`` → chuỗi rỗng (route tự báo "không được để trống").
+
+    Raises:
+        ValueError: Giá trị không phải chuỗi (số, mảng, object). Trước đây ``str()`` ép
+            `{"body": [1, 2]}` thành ``"[1, 2]"`` nên vẫn ghi vào MySQL.
+    """
+    value = payload.get(name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")
+    return value.strip()
+
+
 @app.get("/chat/<int:peer_id>")
 @login_required
 def chat_page(peer_id: int):
@@ -860,9 +877,9 @@ def api_send_message(peer_id: int):
         return _forbidden()
 
     payload = _json_object()
-    body = str(payload.get("body") or "").strip()
     raw_reply = payload.get("reply_to")
     try:
+        body = _text_field(payload, "body")
         reply_to_id = None if raw_reply in (None, "", 0) else int(raw_reply)
         message_id = db.send_message(g.user["id"], peer_id, body, reply_to_id=reply_to_id)
     except (TypeError, ValueError) as e:
@@ -881,8 +898,8 @@ def api_edit_message(peer_id: int, message_id: int):
         return _forbidden()
 
     payload = _json_object()
-    body = str(payload.get("body") or "").strip()
     try:
+        body = _text_field(payload, "body")
         updated = db.edit_message(g.user["id"], message_id, body)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

@@ -443,6 +443,33 @@ def test_send_and_edit_reject_json_body_that_is_not_an_object(client, body):
     assert db.get_message(message_id)["body"] == "tin gốc"  # cũng không sửa gì
 
 
+@pytest.mark.parametrize("body", [[1, 2], 123, {"a": 1}, True, ["<script>"]])
+def test_send_and_edit_reject_a_non_string_body(client, body):
+    """``body`` không phải chuỗi là 400 — không được ``str()`` ép rồi lưu vào MySQL."""
+    an, binh = _friends_pair()
+    _login(client, "an@example.com")
+    chat_url = f"/chat/{binh['id']}"
+    message_id = db.send_message(an["id"], binh["id"], "tin gốc")
+
+    sent = _post_json(client, f"/api/messages/{binh['id']}", {"body": body}, chat_url)
+    assert sent.status_code == 400, sent.status_code
+    assert sent.get_json()["error"]
+
+    edited = _json(
+        client, "PATCH", f"/api/messages/{binh['id']}/{message_id}", {"body": body}, chat_url
+    )
+    assert edited.status_code == 400, edited.status_code
+    assert edited.get_json()["error"]
+
+    assert count_rows("messages") == 1  # không gửi thêm tin nào
+    assert db.get_message(message_id)["body"] == "tin gốc"  # cũng không sửa gì
+
+    # chuỗi vẫn chạy, và vẫn cắt khoảng trắng hai đầu
+    ok = _post_json(client, f"/api/messages/{binh['id']}", {"body": "  xin chào  "}, chat_url)
+    assert ok.status_code == 201
+    assert ok.get_json()["message"]["body"] == "xin chào"
+
+
 @pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null", "", "{oops"])
 def test_signup_and_login_reject_a_non_form_body(client, body):
     """Thân không phải form gửi tới /signup, /login là form rỗng → 4xx, không tạo tài khoản/phiên."""

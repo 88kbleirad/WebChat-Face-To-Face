@@ -79,7 +79,9 @@ JSON bodies: every route that takes a body (send, edit, reaction) reads it with
 `"abc"`, `123`, `true`, a missing or malformed body — as empty, so the route answers with its usual
 `400` and nothing is written. Do not use `request.get_json(silent=True) or {}` instead:
 `get_json` returns the raw value for valid non-object JSON (it only maps missing/broken JSON to
-`None`), so `payload.get(...)` raises `AttributeError` → `500`.
+`None`), so `payload.get(...)` raises `AttributeError` → `500`. Text fields are read with
+`app._text_field()`, which refuses anything but a string: `{"body": [1, 2]}`, `123` or an object is
+`400` — it is not `str()`-coerced into the message.
 
 Error codes: `400` invalid input (including a JSON body that is not an object) or missing CSRF token,
 `302` to `/login` when anonymous,
