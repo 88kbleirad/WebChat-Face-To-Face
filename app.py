@@ -158,6 +158,20 @@ def _is_online(user: dict[str, Any]) -> bool:
     return datetime.now() - last_seen <= ONLINE_WINDOW
 
 
+def _touch_presence(user: dict[str, Any]) -> None:
+    """Ghi ``last_seen_at`` chỉ khi bản ghi đã cũ hơn 30 giây.
+
+    ``user`` là dữ liệu đã nạp ở ``before_request`` nên khi còn mới thì bỏ luôn
+    câu UPDATE — mỗi lần poll không tốn thêm truy vấn ghi nào.
+    """
+    last_seen = user.get("last_seen_at")
+    fresh = isinstance(last_seen, datetime) and (
+        datetime.now() - last_seen < timedelta(seconds=db.LAST_SEEN_MIN_INTERVAL_SECONDS)
+    )
+    if not fresh:
+        db.touch_last_seen(user["id"])
+
+
 def _csrf_token() -> str:
     """Token CSRF của phiên hiện tại (tạo mới nếu chưa có)."""
     token = session.get("csrf_token")
@@ -764,36 +778,36 @@ def chat_page(peer_id: int):
 def api_messages(peer_id: int):
     """JSON cho trang chat: tin mới, tin cũ hơn, trạng thái đang nhập/đã xem.
 
-    Mỗi lần gọi còn trả kèm ``recent`` (20 tin gần nhất) để hai bên thấy được
-    tin nhắn vừa được sửa hoặc thu hồi.
+    Mỗi lần poll chỉ dùng tối đa 3 truy vấn: presence (chỉ ghi khi đã cũ hơn 30 giây),
+    một truy vấn gộp hồ sơ người bạn + quan hệ + trạng thái đọc/đang nhập, và một truy
+    vấn gộp tin nhắn mới với 20 tin gần nhất (để hai bên thấy tin vừa sửa hoặc thu hồi).
     """
-    peer = _require_friend(peer_id)
-    if peer is None:
-        return _forbidden()
-
     search = (request.args.get("q") or "").strip()[:100]
     try:
-        rows = db.fetch_messages(
+        context = db.get_chat_context(g.user["id"], peer_id)
+        if context is None:
+            return _forbidden()
+        messages, recent = db.fetch_poll_batch(
             g.user["id"],
             peer_id,
             after_id=_int_param("after"),
             before_id=_int_param("before"),
             limit=CHAT_PAGE_SIZE,
+            recent_limit=RECENT_SYNC,
             query=search or None,
         )
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
-    recent = db.fetch_messages(g.user["id"], peer_id, limit=RECENT_SYNC)
-    db.touch_last_seen(g.user["id"])
+    _touch_presence(g.user)  # chỉ ghi khi last_seen_at đã cũ hơn 30 giây
     return jsonify(
         {
-            "messages": [_message_json(row) for row in rows],
+            "messages": [_message_json(row) for row in messages],
             "recent": [_message_json(row) for row in recent],
-            "peer_typing": db.is_typing(peer_id, g.user["id"]),
-            "peer_online": _is_online(peer),
-            "peer_last_read_id": db.get_peer_last_read(g.user["id"], peer_id),
-            "has_more": len(rows) >= CHAT_PAGE_SIZE,
+            "peer_typing": bool(context["peer_typing"]),
+            "peer_online": _is_online(context),
+            "peer_last_read_id": int(context["peer_last_read_id"]),
+            "has_more": len(messages) >= CHAT_PAGE_SIZE,
         }
     )
 

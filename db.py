@@ -427,11 +427,27 @@ def save_onboarding(
             raise ValueError(f"Không tìm thấy người dùng id={user_id}.")
 
 
+LAST_SEEN_MIN_INTERVAL_SECONDS = 30  # chỉ ghi last_seen_at khi đã cũ hơn 30 giây
+
+
 def touch_last_seen(user_id: int) -> None:
-    """Cập nhật thời điểm hoạt động gần nhất (dùng để hiện trạng thái online)."""
+    """Cập nhật thời điểm hoạt động gần nhất, nhưng chỉ khi bản ghi đã cũ hơn 30 giây.
+
+    Nhờ vậy mỗi lần polling không phải ghi lại ``users`` (giảm tải); trạng thái
+    "đang hoạt động" vẫn đúng vì cửa sổ online là 5 phút.
+    """
     user_id = _check_positive_int(user_id, "user_id")
     with connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute("UPDATE users SET last_seen_at = NOW() WHERE id = %s", (user_id,))
+        cursor.execute(
+            """
+            UPDATE users
+               SET last_seen_at = NOW()
+             WHERE id = %s
+               AND (last_seen_at IS NULL
+                    OR last_seen_at < NOW() - INTERVAL %s SECOND)
+            """,
+            (user_id, LAST_SEEN_MIN_INTERVAL_SECONDS),
+        )
         conn.commit()
 
 
@@ -781,11 +797,18 @@ def send_message(
         return int(cursor.lastrowid or 0)
 
 
-_MESSAGE_COLUMNS = """
-    SELECT m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id,
-           r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at
+_MESSAGE_FIELDS = (
+    "m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, "
+    "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at"
+)
+
+_MESSAGE_JOINS = """
       FROM messages m
       LEFT JOIN messages r ON r.id = m.reply_to_id
+"""
+
+_MESSAGE_COLUMNS = f"""
+    SELECT {_MESSAGE_FIELDS}{_MESSAGE_JOINS}
 """
 
 
@@ -847,6 +870,130 @@ def fetch_messages(
         sql = f"{_MESSAGE_COLUMNS} WHERE " + " AND ".join(conditions) + " ORDER BY m.id DESC LIMIT %s"
         cursor.execute(sql, tuple(params + [limit]))
         return list(reversed(cursor.fetchall() or []))
+
+
+def get_chat_context(
+    user_id: int,
+    peer_id: int,
+    typing_seconds: int = 6,
+) -> dict[str, Any] | None:
+    """Hồ sơ người bạn + quan hệ bạn bè + trạng thái đọc/đang nhập trong MỘT truy vấn.
+
+    Gộp 3 truy vấn cũ (``get_user`` + ``get_friend_request_between`` +
+    ``get_peer_last_read``/``is_typing``) để mỗi lần poll chỉ cần 1 truy vấn.
+
+    Returns:
+        dict gồm hồ sơ công khai của ``peer_id`` + ``relation_status``
+        ('accepted' khi là bạn bè), ``peer_last_read_id`` và ``peer_typing``.
+        None nếu người đó không tồn tại hoặc hai người chưa là bạn bè.
+
+    Raises:
+        ValueError: Id không hợp lệ (kể cả khi hai id trùng nhau).
+    """
+    user_id, peer_id = _check_pair(user_id, peer_id)
+    typing_seconds = _check_non_negative_int(typing_seconds, "typing_seconds")
+    if typing_seconds <= 0:
+        raise ValueError("typing_seconds phải lớn hơn 0.")
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_select_user_fields()},
+                   fr.status AS relation_status,
+                   COALESCE(cs.last_read_message_id, 0) AS peer_last_read_id,
+                   (t.typing_at > NOW() - INTERVAL %s SECOND) AS peer_typing
+              FROM users u
+              LEFT JOIN friend_requests fr
+                     ON fr.status = 'accepted'
+                    AND ((fr.sender_id = %s AND fr.recipient_id = u.id)
+                      OR (fr.sender_id = u.id AND fr.recipient_id = %s))
+              LEFT JOIN chat_states cs
+                     ON cs.user_id = u.id AND cs.peer_id = %s
+              LEFT JOIN typing_state t
+                     ON t.user_id = u.id AND t.peer_id = %s
+             WHERE u.id = %s
+            """,
+            (typing_seconds, user_id, user_id, user_id, user_id, peer_id),
+        )
+        row = cursor.fetchone()
+
+    if row is None or row.get("relation_status") != "accepted":
+        return None
+    return cast("dict[str, Any]", row)
+
+
+def fetch_poll_batch(
+    user_id: int,
+    peer_id: int,
+    after_id: int = 0,
+    before_id: int = 0,
+    limit: int = 200,
+    recent_limit: int = 20,
+    query: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Đọc tin mới (hoặc tin cũ hơn) VÀ danh sách tin gần nhất trong MỘT truy vấn.
+
+    Giống ``fetch_messages`` nhưng gộp thêm ``recent`` (để thấy tin vừa sửa/thu hồi)
+    vào cùng câu SQL — một lần polling chỉ tốn 1 truy vấn cho phần tin nhắn.
+
+    Returns:
+        (messages, recent): ``messages`` sắp cũ → mới như ``fetch_messages``;
+        ``recent`` là ``recent_limit`` tin gần nhất, cũng sắp cũ → mới.
+    """
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    after_id = _check_non_negative_int(after_id, "after_id")
+    before_id = _check_non_negative_int(before_id, "before_id")
+    limit = _check_non_negative_int(limit, "limit")
+    recent_limit = _check_non_negative_int(recent_limit, "recent_limit")
+    if query is not None:
+        query = _check_str(query.strip(), "query", 100)
+        if query == "":
+            query = None
+
+    conditions = ["user_a_id = %s", "user_b_id = %s"]
+    params: list[Any] = [user_a_id, user_b_id]
+    if query is not None:
+        conditions.append("body LIKE %s")
+        params.append(_like_pattern(query))
+    where = " AND ".join(conditions)
+
+    if after_id:
+        messages_sql = (
+            f"SELECT 'new' AS src, id FROM messages WHERE {where} AND id > %s "
+            "ORDER BY id ASC LIMIT %s"
+        )
+        messages_params = params + [after_id, limit]
+    elif before_id:
+        messages_sql = (
+            f"SELECT 'new' AS src, id FROM messages WHERE {where} AND id < %s "
+            "ORDER BY id DESC LIMIT %s"
+        )
+        messages_params = params + [before_id, limit]
+    else:
+        messages_sql = f"SELECT 'new' AS src, id FROM messages WHERE {where} ORDER BY id DESC LIMIT %s"
+        messages_params = params + [limit]
+
+    recent_sql = f"SELECT 'recent' AS src, id FROM messages WHERE {where} ORDER BY id DESC LIMIT %s"
+    recent_params = params + [recent_limit]
+
+    sql = (
+        f"SELECT sel.src AS src, {_MESSAGE_FIELDS}\n"
+        f"  FROM ( ({messages_sql}) UNION ALL ({recent_sql}) ) sel\n"
+        "  JOIN messages m ON m.id = sel.id\n"
+        "  LEFT JOIN messages r ON r.id = m.reply_to_id\n"
+        " ORDER BY m.id ASC"
+    )
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(sql, tuple(messages_params + recent_params))
+        rows = list(cursor.fetchall() or [])
+
+    messages: dict[int, dict[str, Any]] = {}
+    recent: dict[int, dict[str, Any]] = {}
+    for row in rows:  # đã sắp theo id tăng dần
+        target = messages if row["src"] == "new" else recent
+        target[int(row["id"])] = row
+    return list(messages.values()), list(recent.values())
 
 
 def get_message(message_id: int) -> dict[str, Any]:
