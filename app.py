@@ -759,6 +759,16 @@ def _int_param(name: str, default: int = 0) -> int:
     return value
 
 
+def _json_object() -> dict[str, Any]:
+    """Thân request dạng object JSON; thân khác kiểu (mảng, chuỗi, số) coi như rỗng.
+
+    ``request.get_json`` trả về ``None`` khi thiếu/sai JSON, nhưng trả về nguyên giá trị
+    khi JSON hợp lệ mà không phải object — dùng thẳng ``.get()`` trên đó sẽ nổ 500.
+    """
+    payload = request.get_json(silent=True)
+    return payload if isinstance(payload, dict) else {}
+
+
 @app.get("/chat/<int:peer_id>")
 @login_required
 def chat_page(peer_id: int):
@@ -849,7 +859,7 @@ def api_send_message(peer_id: int):
     if _require_friend(peer_id) is None:
         return _forbidden()
 
-    payload = request.get_json(silent=True) or {}
+    payload = _json_object()
     body = str(payload.get("body") or "").strip()
     raw_reply = payload.get("reply_to")
     try:
@@ -870,7 +880,7 @@ def api_edit_message(peer_id: int, message_id: int):
     if _require_friend(peer_id) is None:
         return _forbidden()
 
-    payload = request.get_json(silent=True) or {}
+    payload = _json_object()
     body = str(payload.get("body") or "").strip()
     try:
         updated = db.edit_message(g.user["id"], message_id, body)
@@ -902,9 +912,7 @@ def api_set_reaction(peer_id: int, message_id: int):
     if _require_friend(peer_id) is None:
         return _forbidden()
 
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):  # thân request không phải object JSON → coi như thiếu emoji
-        payload = {}
+    payload = _json_object()
     try:
         if db.set_reaction(g.user["id"], peer_id, message_id, payload.get("emoji")) is None:
             return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404

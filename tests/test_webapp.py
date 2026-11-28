@@ -416,6 +416,33 @@ def _friends_pair() -> tuple[dict, dict]:
     return an, binh
 
 
+@pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null"])
+def test_send_and_edit_reject_json_body_that_is_not_an_object(client, body):
+    """Thân JSON không phải object (mảng, chuỗi, số) là 400 như thiếu ``body``, không được 500."""
+    an, binh = _friends_pair()
+    _login(client, "an@example.com")
+    chat_url = f"/chat/{binh['id']}"
+    token = _csrf(client, chat_url)
+    message_id = db.send_message(an["id"], binh["id"], "tin gốc")
+
+    for method, path in (
+        ("POST", f"/api/messages/{binh['id']}"),
+        ("PATCH", f"/api/messages/{binh['id']}/{message_id}"),
+    ):
+        resp = client.open(
+            path,
+            method=method,
+            data=body,
+            headers={"X-CSRF-Token": token},
+            content_type="application/json",
+        )
+        assert resp.status_code == 400, (method, resp.status_code)
+        assert resp.get_json()["error"]
+
+    assert count_rows("messages") == 1  # không gửi thêm tin nào
+    assert db.get_message(message_id)["body"] == "tin gốc"  # cũng không sửa gì
+
+
 def test_message_actions_reply_edit_delete(client):
     an, binh = _friends_pair()
     _login(client, "an@example.com")
