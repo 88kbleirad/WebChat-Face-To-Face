@@ -1,4 +1,4 @@
-{# Macro dùng chung: avatar, thẻ ngôn ngữ, thẻ bạn bè, bong bóng tin nhắn #}
+{# Macro dùng chung: avatar, thẻ ngôn ngữ, nút chặn, thẻ bạn bè, thẻ gợi ý, bong bóng tin nhắn #}
 {% macro avatar(user, size='') %}
   {% if user.profile_pic %}
     <img class="avatar {{ size }}" src="{{ user.profile_pic }}" alt="Ảnh đại diện {{ user.full_name }}">
@@ -12,6 +12,15 @@
     <span class="tag">{{ flag(user.native_language) }} Bản xứ: {{ user.native_language or '—' }}</span>
     <span class="tag outline">{{ flag(user.learning_language) }} Đang học: {{ user.learning_language or '—' }}</span>
   </div>
+{% endmacro %}
+
+{# Nút "Chặn": xác nhận bằng data-confirm (CSP không cho handler inline), form POST có CSRF. #}
+{% macro block_form(user, label='Chặn') %}
+  <form method="post" action="{{ url_for('block_user', user_id=user.id) }}"
+        data-confirm="Chặn {{ user.full_name }}? Hai người sẽ không còn là bạn bè, lời mời đang chờ bị huỷ. Tin nhắn cũ vẫn được giữ.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn danger">{{ label }}</button>
+  </form>
 {% endmacro %}
 
 {% macro friend_card(friend) %}
@@ -32,24 +41,67 @@
     {% if friend.bio %}<p class="bio">{{ friend.bio }}</p>{% endif %}
     <div class="actions">
       <a class="btn ghost" href="{{ url_for('chat_page', peer_id=friend.id) }}">Nhắn tin</a>
-      <form method="post" action="{{ url_for('remove_friend', peer_id=friend.id) }}">
+      <form method="post" action="{{ url_for('remove_friend', peer_id=friend.id) }}"
+            data-confirm="Huỷ kết bạn với {{ friend.full_name }}? Tin nhắn cũ vẫn được giữ.">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn danger">Huỷ kết bạn</button>
       </form>
+      {{ block_form(friend) }}
+    </div>
+  </article>
+{% endmacro %}
+
+{# Thẻ gợi ý người học — dùng chung cho trang chủ và /search để nút hiển thị giống nhau.
+   `relation` theo db.get_recommended_users / db.search_users:
+   None / 'pending_out' / 'pending_in' / 'rejected' / 'accepted'. #}
+{% macro suggest_card(user) %}
+  <article class="user-card">
+    <div class="user-head">
+      {{ avatar(user) }}
+      <div>
+        <h3>{{ user.full_name }}</h3>
+        {% if user.location %}<span class="muted small">📍 {{ user.location }}</span>{% endif %}
+      </div>
+    </div>
+
+    {{ language_tags(user) }}
+
+    {% if user.language_match %}<span class="tag match">Khớp ngôn ngữ với bạn</span>{% endif %}
+    {% if user.bio %}<p class="bio">{{ user.bio }}</p>{% endif %}
+
+    <div class="actions">
+      {% set relation = user.relation %}
+      {% if relation == 'pending_out' %}
+        <button type="button" class="btn" disabled>Đã gửi lời mời</button>
+      {% elif relation == 'pending_in' %}
+        <a class="btn ghost" href="{{ url_for('notifications_page') }}">Xem lời mời</a>
+      {% elif relation == 'accepted' %}
+        <a class="btn ghost" href="{{ url_for('chat_page', peer_id=user.id) }}">Nhắn tin</a>
+      {% else %}
+        <form method="post" action="{{ url_for('send_friend_request', user_id=user.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn">
+            {{ 'Gửi lại lời mời' if relation == 'rejected' else 'Gửi lời mời kết bạn' }}
+          </button>
+        </form>
+      {% endif %}
+      {{ block_form(user) }}
     </div>
   </article>
 {% endmacro %}
 
 {# Bong bóng tin nhắn: giao diện JS trong chat.html cũng dựng đúng cấu trúc này.
-   data-reactions phải khớp chuỗi của reactionsKey() trong chat.html (user_id:emoji, ngăn bằng ','). #}
+   data-reactions phải khớp chuỗi của reactionsKey() trong chat.html (user_id:emoji, ngăn bằng ',').
+   data-pinned phải khớp cờ pinned trong signature()/currentSignature() của chat.html. #}
 {% macro message_bubble(message, me_id) %}
   {% set mine = message.sender_id == me_id %}
   {% set reactions = reactions_of(message) %}
-  <div class="msg {{ 'msg-me' if mine else 'msg-them' }}{{ ' is-deleted' if message.deleted_at }}"
+  <div class="msg {{ 'msg-me' if mine else 'msg-them' }}{{ ' is-deleted' if message.deleted_at }}{{ ' is-pinned' if message.pinned_at }}"
        data-id="{{ message.id }}"
        data-sender="{{ message.sender_id }}"
        data-edited="{{ '1' if message.edited_at else '0' }}"
        data-deleted="{{ '1' if message.deleted_at else '0' }}"
+       data-pinned="{{ '1' if message.pinned_at else '0' }}"
        data-reply="{{ message.reply_to_id or 0 }}"
        data-reactions="{{ message.reactions_raw or '' }}">
     {% if message.reply_to_id %}
@@ -82,6 +134,7 @@
       <div class="msg-actions">
         <button type="button" class="mini act-reply">Trả lời</button>
         <button type="button" class="mini act-react">Cảm xúc</button>
+        <button type="button" class="mini act-pin">{{ 'Bỏ ghim' if message.pinned_at else 'Ghim' }}</button>
         {% if mine %}
           <button type="button" class="mini act-edit">Sửa</button>
           <button type="button" class="mini act-del">Thu hồi</button>

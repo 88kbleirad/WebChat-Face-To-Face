@@ -120,6 +120,9 @@ RECOMMEND_LIMIT = 12  # số gợi ý người học mới
 CHART_DAYS = 7  # khoảng ngày mặc định của dashboard
 CHART_MAX_DAYS = 366  # khoảng ngày tối đa một lần lọc dashboard
 ONLINE_WINDOW = timedelta(minutes=5)  # coi là "đang hoạt động" nếu thấy trong 5 phút
+PIN_LIMIT = 5  # số tin ghim tối đa trong một hội thoại
+SEARCH_PAGE_SIZE = 12  # kết quả mỗi trang của /search
+SEARCH_MAX_PAGE = 1000  # trang xa nhất được phép (kẹp lại, không báo lỗi)
 
 # Giới hạn tần suất (xem ratelimit.py). Tất cả nằm trong RAM của MỘT tiến trình:
 # chạy nhiều worker thì giới hạn thực tế nhân theo số worker — cần Redis nếu muốn chia sẻ.
@@ -517,6 +520,7 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
         else str(created),
         "edited": row.get("edited_at") is not None,
         "deleted": row.get("deleted_at") is not None,
+        "pinned": row.get("pinned_at") is not None,
         "reply_to": _reply_json(row),
         # Tin bị thu hồi không hiện cảm xúc (db.delete_message cũng đã xoá chúng)
         "reactions": _reactions_of(row),
@@ -821,6 +825,45 @@ def friends_page():
     return render_template("friends.html", friends=db.get_friends(g.user["id"]))
 
 
+@app.get("/search")
+@login_required
+def search_page():
+    """Tìm người dùng theo tên hoặc nơi ở (không tìm theo email), 12 kết quả mỗi trang."""
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"search:{g.user['id']}", SEARCH_LIMIT, SEARCH_WINDOW_SECONDS)):
+        return limited
+
+    query = (request.args.get("q") or "").strip()
+    try:
+        page = _int_param("page", default=1)
+    except ValueError:
+        page = 1
+    page = max(1, min(SEARCH_MAX_PAGE, page or 1))
+
+    users: list[dict[str, Any]] = []
+    has_more = False
+    error = None
+    if query:
+        try:
+            result = db.search_users(g.user["id"], query, page, per_page=SEARCH_PAGE_SIZE)
+        except ValueError as e:
+            error = str(e)
+        else:
+            users = result["users"]
+            has_more = bool(result["has_more"])
+            page = int(result["page"])
+
+    return render_template(
+        "search.html",
+        query=query,
+        users=users,
+        has_more=has_more,
+        page=page,
+        error=error,
+    )
+
+
 @app.get("/notifications")
 @login_required
 def notifications_page():
@@ -886,6 +929,52 @@ def remove_friend(peer_id: int):
     else:
         flash("Hai người chưa phải bạn bè.", "error")
     return redirect(_back("friends_page"))
+
+
+@app.post("/users/<int:user_id>/block")
+@login_required
+def block_user(user_id: int):
+    """Chặn một người: huỷ kết bạn, ẩn khỏi gợi ý/tìm kiếm và hộp thư của MÌNH.
+
+    Người bị chặn không biết mình bị chặn (lời mời kết bạn trả cùng một thông báo chung).
+    """
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        blocked = db.block_user(g.user["id"], user_id)
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
+    return redirect(_back("friends_page"))
+
+
+@app.post("/users/<int:user_id>/unblock")
+@login_required
+def unblock_user(user_id: int):
+    """Bỏ chặn một người (không tự kết bạn lại)."""
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        removed = db.unblock_user(g.user["id"], user_id)
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash("Đã bỏ chặn." if removed else "Người này không nằm trong danh sách chặn.", "success")
+    return redirect(_back("blocked_page"))
+
+
+@app.get("/blocked")
+@login_required
+def blocked_page():
+    """Danh sách người mình đã chặn, kèm nút bỏ chặn."""
+    if (resp := _require_onboarded()):
+        return resp
+    return render_template("blocked.html", users=db.get_blocked_users(g.user["id"]))
 
 
 @app.get("/password")
@@ -1055,6 +1144,7 @@ def chat_page(peer_id: int):
         has_more=has_more,
         search=search,
         total=db.count_messages(g.user["id"], peer_id),
+        pinned=db.get_pinned(g.user["id"], peer_id),
         peer_last_read=db.get_peer_last_read(g.user["id"], peer_id),
         peer_typing=db.is_typing(peer_id, g.user["id"]),
         peer_online=_is_online(peer),
@@ -1076,7 +1166,7 @@ def api_messages(peer_id: int):
         context = db.get_chat_context(g.user["id"], peer_id)
         if context is None:
             return _forbidden()
-        messages, recent = db.fetch_poll_batch(
+        messages, recent, pinned = db.fetch_poll_batch(
             g.user["id"],
             peer_id,
             after_id=_int_param("after"),
@@ -1093,6 +1183,7 @@ def api_messages(peer_id: int):
         {
             "messages": [_message_json(row) for row in messages],
             "recent": [_message_json(row) for row in recent],
+            "pinned": [_message_json(row) for row in pinned],
             "peer_typing": bool(context["peer_typing"]),
             "peer_online": _is_online(context),
             "peer_last_read_id": int(context["peer_last_read_id"]),
@@ -1156,7 +1247,48 @@ def api_delete_message(peer_id: int, message_id: int):
     if not db.delete_message(g.user["id"], peer_id, message_id):
         return jsonify({"error": "Không tìm thấy tin nhắn của bạn để thu hồi."}), 404
 
-    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+    return jsonify(
+        {
+            "status": "success",
+            "message": _message_json(db.get_message(message_id)),
+            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
+        }
+    )
+
+
+def _set_pin(peer_id: int, message_id: int, pinned: bool) -> Any:
+    """Ghim/bỏ ghim một tin và trả về JSON tin nhắn + danh sách ghim của hội thoại."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        changed = db.set_pinned(g.user["id"], peer_id, message_id, pinned)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if not changed:
+        return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
+    return jsonify(
+        {
+            "status": "success",
+            "message": _message_json(db.get_message(message_id)),
+            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
+        }
+    )
+
+
+@app.post("/api/messages/<int:peer_id>/<int:message_id>/pin")
+@login_required
+def api_pin_message(peer_id: int, message_id: int):
+    """JSON ghim một tin trong hội thoại (tối đa :data:`PIN_LIMIT` tin mỗi hội thoại)."""
+    return _set_pin(peer_id, message_id, True)
+
+
+@app.delete("/api/messages/<int:peer_id>/<int:message_id>/pin")
+@login_required
+def api_unpin_message(peer_id: int, message_id: int):
+    """JSON bỏ ghim một tin trong hội thoại (bỏ tin chưa ghim vẫn là 200)."""
+    return _set_pin(peer_id, message_id, False)
 
 
 @app.put("/api/messages/<int:peer_id>/<int:message_id>/reaction")

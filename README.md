@@ -13,12 +13,15 @@ vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib.
 | Tài khoản | Đăng ký, đăng nhập, đăng xuất, đổi mật khẩu; mật khẩu băm bằng `werkzeug.security`, cookie phiên `HttpOnly` + `SameSite=Lax`, token CSRF cho mọi POST/PATCH/DELETE |
 | Hồ sơ | Onboarding (họ tên, ngôn ngữ bản ngữ/đang học, vị trí, giới thiệu, URL ảnh đại diện), sửa lại ở `/profile` |
 | Bạn bè | Gợi ý người học mới (khớp ngôn ngữ trước, lời mời đang chờ trước), gửi / đồng ý / từ chối lời mời, danh sách bạn kèm số tin chưa đọc, huỷ kết bạn |
+| Tìm bạn | `/search?q=&page=` tìm theo **họ tên hoặc nơi ở** (không tìm theo email), 12 kết quả/trang, ẩn người chưa onboarding và người bị chặn hai chiều; thẻ dùng chung macro `suggest_card` với gợi ý ở trang chủ |
+| Chặn | `/blocked` + nút “Chặn” (có hộp xác nhận) trên thẻ bạn và trang chat: bảng `user_blocks`, huỷ kết bạn, ẩn hai chiều khỏi gợi ý/tìm kiếm, hộp thư của **người chặn** bỏ qua người bị chặn; lời mời bị từ chối với cùng một thông báo để không lộ ai chặn ai; tin nhắn cũ vẫn giữ |
+| Ghim tin | `messages.pinned_at`, tối đa 5 tin/hội thoại, cả hai bên ghim được; thanh “Đã ghim” tự cập nhật theo polling, bấm một mục thì cuộn tới tin; thu hồi tin thì bỏ ghim |
 | Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng poll mỗi 10 giây |
 | Chat | Trò chuyện một-một lưu trong `messages`: trả lời kèm trích dẫn, sửa, thu hồi (xoá mềm, xoá nội dung), tải tin cũ hơn, tìm trong cuộc trò chuyện, mốc “Đã xem”, báo “đang nhập...”, nhịp tim báo “đang hoạt động” |
 | Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
 | Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`, áp dụng trước lần vẽ đầu tiên |
-| Dashboard | **Chỉ quản trị viên** (`users.role = 'admin'`): thẻ số liệu, số tin theo ngày, người gửi nhiều tin nhất, kích thước bảng lấy từ `information_schema` (matplotlib vẽ ở server → PNG base64). Không bao giờ hiện nội dung tin nhắn (`body` còn không được `SELECT` khỏi MySQL) |
-| Bảo mật | `next` khi đăng nhập phải là đường dẫn nội bộ (chặn open redirect), sai 5 lần / email + IP trong 10 phút → `429`, production từ chối chạy nếu thiếu `FLASK_SECRET_KEY` |
+| Dashboard | **Chỉ email trong `ADMIN_EMAILS`** (không dựa vào `users.role`): thẻ số liệu, số tin theo ngày, người gửi nhiều tin nhất, kích thước bảng lấy từ `information_schema` (matplotlib vẽ ở server → PNG base64), khoảng lọc tối đa **366 ngày**. Không hiện nội dung tin: chỉ “[nội dung riêng tư · N ký tự]” (độ dài lấy bằng `CHAR_LENGTH`, `body` không được `SELECT`) |
+| Bảo mật | `next`/Referer chỉ nhận đường dẫn nội bộ (chặn `//`, `\`, `%5c`, `%2f%2f`, NUL, ký tự điều khiển); đăng nhập sai 8 lần/5 phút theo (IP, email) và 40 lần/5 phút theo IP → `429` + `Retry-After`; giới hạn cho signup/gửi tin/sửa-thu hồi-ghim-chặn/lời mời/đổi mật khẩu/tìm kiếm; `users.session_version` đăng xuất mọi phiên khác khi đổi mật khẩu; header bảo mật + CSP nonce; thân request tối đa 256 KB |
 
 ## Chạy
 
@@ -27,6 +30,8 @@ pip install -r requirements.txt
 # khởi động MySQL (XAMPP) → import schema.sql (phpMyAdmin → Import) → tạo webchat_db
 # đã có cơ sở dữ liệu tạo bằng schema.sql cũ? chạy migrations thay vì xoá:
 #   mysql -u root webchat_db < migrations/001_add_users_role.sql
+#   mysql -u root webchat_db < migrations/002_add_message_reactions.sql
+#   mysql -u root webchat_db < migrations/003_blocks_pins_session_version.sql
 cp .env.example .env        # Windows: copy .env.example .env
 python app.py               # http://127.0.0.1:5000
 ```
@@ -35,21 +40,30 @@ python app.py               # http://127.0.0.1:5000
 `schema.sql` viết cho cơ sở dữ liệu mới — nếu đã có `webchat_db` cũ, chạy migrations trong
 `migrations/` hoặc xoá nó trước khi import.
 
-Muốn mở `/dashboard`, đặt tài khoản của bạn thành admin một lần:
+**Nâng cấp từ bản cũ:** migration `003` thêm `users.session_version`, `messages.pinned_at` và bảng
+`user_blocks`. Sau khi chạy, **mọi phiên đăng nhập cũ bị đăng xuất đúng một lần** (cookie cũ không
+có `sv` nên không khớp `session_version`) — hãy đăng nhập lại. Chạy file migration hai lần cũng an
+toàn: mỗi cột được kiểm tra qua `information_schema` trước khi `ALTER` (MySQL 8 không hiểu
+`ADD COLUMN IF NOT EXISTS`; MariaDB thì có, ghi chú trong file).
 
-```sql
-UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
+Muốn mở `/dashboard`, thêm email của bạn vào `ADMIN_EMAILS` (dấu phẩy nếu nhiều người):
+
+```bash
+ADMIN_EMAILS=ban@example.com python app.py     # .env: ADMIN_EMAILS=ban@example.com
 ```
+
+`users.role = 'admin'` **không** còn mở dashboard — quyền xem thống kê chỉ theo `ADMIN_EMAILS`.
 
 ## Cấu trúc
 
 | File | Vai trò |
 |---|---|
-| `app.py` | Route Flask: tài khoản, hồ sơ, bạn bè, hộp thư, chat + JSON API, dashboard, xử lý lỗi |
-| `db.py` | Tầng MySQL: người dùng, lời mời kết bạn, tin nhắn, mốc đã đọc, đang nhập, thống kê |
-| `schema.sql` | Tạo cơ sở dữ liệu `webchat_db` + 6 bảng |
-| `templates/`, `static/` | Trang Jinja2, stylesheet với các bộ màu, JavaScript thuần |
-| `migrations/` | SQL tăng dần cho cơ sở dữ liệu tạo bằng `schema.sql` đời trước |
+| `app.py` | Route Flask: tài khoản, hồ sơ, bạn bè, tìm kiếm, chặn, hộp thư, chat + JSON API (ghim, cảm xúc), dashboard, header/CSP, xử lý lỗi |
+| `db.py` | Tầng MySQL: người dùng, lời mời kết bạn, chặn, tin nhắn (kèm ghim), mốc đã đọc, đang nhập, tìm kiếm, thống kê |
+| `ratelimit.py` | Giới hạn tần suất trong RAM (cửa sổ trượt, có trần số khoá) |
+| `schema.sql` | Tạo cơ sở dữ liệu `webchat_db` + 7 bảng |
+| `templates/`, `static/` | Trang Jinja2, stylesheet với các bộ màu, JavaScript thuần (nonce CSP, `data-confirm`) |
+| `migrations/` | SQL tăng dần cho cơ sở dữ liệu tạo bằng `schema.sql` đời trước (001 → 003) |
 | `test_db.py` | Script smoke chạy tay (tạo 2 người dùng, một tình bạn, một tin trả lời, mốc đã đọc, đang nhập) |
 
 ## Endpoints
@@ -60,6 +74,9 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 | POST | `/logout` | Đóng phiên |
 | GET/POST | `/onboarding`, `/profile`, `/password` | Khai hồ sơ, sửa hồ sơ, đổi mật khẩu |
 | GET | `/`, `/friends`, `/inbox`, `/notifications` | Trang chủ, bạn bè, danh sách cuộc trò chuyện, lời mời |
+| GET | `/search?q=&page=` | Tìm người dùng theo họ tên/nơi ở, 12 kết quả/trang (`page` kẹp 1..1000) |
+| GET | `/blocked` | Danh sách người mình đã chặn |
+| POST | `/users/<user_id>/block` , `/users/<user_id>/unblock` | Chặn / bỏ chặn một người (huỷ kết bạn, ẩn hai chiều) |
 | POST | `/friend-request/<user_id>` | Gửi lời mời kết bạn |
 | POST | `/friend-request/<id>/accept` , `/reject` | Trả lời lời mời kết bạn |
 | POST | `/friends/<peer_id>/remove` | Huỷ kết bạn (lịch sử tin nhắn vẫn nằm trong MySQL) |
@@ -68,11 +85,12 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 | POST | `/api/messages/<peer_id>` | Gửi tin (`body`, `reply_to` tuỳ chọn) |
 | PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Sửa / thu hồi tin của mình |
 | PUT/DELETE | `/api/messages/<peer_id>/<message_id>/reaction` | Thả/đổi (`{"emoji": "👍"}`) hoặc bỏ cảm xúc của bạn cho một tin; trả về JSON tin nhắn kèm `reactions` |
+| POST/DELETE | `/api/messages/<peer_id>/<message_id>/pin` | Ghim/bỏ ghim một tin (tối đa 5 tin/hội thoại); trả về tin nhắn + danh sách `pinned` |
 | POST | `/api/messages/<peer_id>/read` | Đánh dấu đã đọc cuộc trò chuyện |
 | POST | `/api/typing/<peer_id>` | Tín hiệu “đang nhập...” |
 | POST | `/api/presence` | Nhịp tim báo đang hoạt động |
 | GET | `/api/notifications/count` | `{pending, unread}` cho huy hiệu trên thanh điều hướng |
-| GET | `/dashboard` | Thống kê cơ sở dữ liệu, chỉ quản trị viên (`role = 'admin'`), lọc theo `start_date`, `end_date`; chỉ số liệu tổng hợp |
+| GET | `/dashboard` | Thống kê cơ sở dữ liệu, chỉ email trong `ADMIN_EMAILS`, lọc theo `start_date`, `end_date` (tối đa 366 ngày); chỉ số liệu tổng hợp |
 
 Thân JSON: mọi route nhận thân (gửi, sửa, cảm xúc) đều đọc bằng `app._json_object()`, hàm này
 **chỉ nhận object JSON** và coi mọi thứ khác — `[1, 2]`, `"abc"`, `123`, `true`, thân thiếu hoặc
@@ -85,22 +103,49 @@ mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), n
 Mã trạng thái: `400` đầu vào sai (kể cả thân JSON không phải object) hoặc thiếu token CSRF,
 `302` về `/login` khi chưa đăng nhập,
 `401` sai thông tin đăng nhập / gọi API khi chưa có phiên, `403` chat với người chưa kết bạn hoặc mở
-`/dashboard` bằng tài khoản thường, `404` sửa tin không phải của mình (cả thả cảm xúc cho tin ngoài
-cuộc trò chuyện), `429` đăng nhập sai quá nhiều lần
-(5 lần / email + IP / 10 phút, tối đa `MAX_TRACKED_LOGIN_FAILURES` cặp được giữ trong bộ nhớ),
-`503` không kết nối được MySQL (trang HTML hoặc JSON cho `/api/*`).
+`/dashboard` khi email không nằm trong `ADMIN_EMAILS`, `404` sửa tin không phải của mình (cả thả cảm
+xúc/ghim tin ngoài cuộc trò chuyện), `413` thân request vượt 256 KB, `429` vượt giới hạn tần suất
+(kèm header `Retry-After`; JSON cho `/api/*`), `503` không kết nối được MySQL (trang HTML hoặc JSON
+cho `/api/*`).
 
 Token CSRF được so sánh ở dạng **byte**: `secrets.compare_digest` ném `TypeError` với chuỗi `str`
 chứa ký tự ngoài ASCII, nên một POST có ô `csrf_token` (hoặc header `X-CSRF-Token`) chứa `ộ` từng
 trả `500` ở mọi route. Mọi trường hợp không khớp — kể cả giá trị ngoài ASCII — đều là `400`.
 
+## Cấu hình triển khai
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `ADMIN_EMAILS` | rỗng | Email được xem `/dashboard`, cách nhau bởi dấu phẩy, so sánh không phân biệt hoa/thường. `users.role` **không** còn dùng cho việc này |
+| `FLASK_SECRET_KEY` | sinh ngẫu nhiên | Khoá ký cookie phiên. Thiếu, ngắn hơn 16 ký tự hoặc bắt đầu bằng `doi-` thì app **không dừng** mà dùng `secrets.token_hex(32)` cho tiến trình này và ghi cảnh báo — phiên cũ mất khi khởi động lại |
+| `FLASK_DEBUG` | `0` | Chỉ bật dev khi đặt rõ `1`; production không bao giờ bật nhầm |
+| `SESSION_COOKIE_SECURE` | `0` | Đặt `1` khi chạy sau HTTPS (bật cookie `Secure` và header HSTS) |
+
+- **Rate limit nằm trong RAM của MỘT tiến trình.** Chạy nhiều worker (gunicorn/uWSGI) thì mỗi
+  worker đếm riêng, giới hạn thực tế nhân theo số worker; muốn chia sẻ đúng thì phải dùng Redis.
+  Bộ đếm có trần `ratelimit.MAX_KEYS` (50 000 khoá, bỏ khoá ít dùng nhất) nên đổi email/IP liên tục
+  không làm phình bộ nhớ.
+- **Sau reverse proxy (nginx, Caddy...) hãy bật `ProxyFix`** để `request.remote_addr` là IP thật:
+  `app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)`. Không bật thì mọi người dùng chung
+  một khoá giới hạn theo IP (và `X-Forwarded-For` do client tự đặt sẽ bị tin nếu bật quá nhiều lớp).
+- Thân request tối đa 256 KB (`MAX_CONTENT_LENGTH`), vượt là `413`.
+- CSP: `script-src 'self' 'nonce-<mỗi request>'` — script inline phải mang `nonce="{{ csp_nonce() }}"`;
+  không dùng `onclick`/`onsubmit`/`javascript:` (form cần xác nhận dùng `data-confirm`, một listener
+  `submit` trong `static/app.js`). Header kèm `X-Content-Type-Options`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: same-origin`, `Permissions-Policy`, và `Cache-Control: no-store` khi đã đăng nhập.
+
 ## Cơ sở dữ liệu
 
 - `users` — tài khoản (`email` duy nhất, `password_hash`, `role` ENUM(`user`/`admin`)), hồ sơ,
-  `is_onboarded`, `last_seen_at` (chỉ ghi nhiều nhất một lần mỗi 30 giây).
+  `is_onboarded`, `last_seen_at` (chỉ ghi nhiều nhất một lần mỗi 30 giây),
+  `session_version` (tăng mỗi lần đổi mật khẩu; cookie phiên mang `sv`, lệch là bị đăng xuất).
 - `friend_requests` — một dòng cho mỗi cặp (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, hai id đều là khoá ngoại.
 - `messages` — `user_a_id < user_b_id` (CHECK) nên mỗi cặp luôn dùng chung một cuộc trò chuyện,
-  `reply_to_id` là khoá ngoại trỏ về chính bảng, `edited_at`, `deleted_at` (xoá mềm).
+  `reply_to_id` là khoá ngoại trỏ về chính bảng, `edited_at`, `deleted_at` (xoá mềm),
+  `pinned_at` (NULL = chưa ghim; thu hồi tin thì đặt lại NULL).
+- `user_blocks` — `(blocker_id, blocked_id)` là khoá chính, FK `ON DELETE CASCADE`, CHECK không tự
+  chặn mình; chặn một chiều nhưng hiệu ứng hai chiều (lời mời, gợi ý, tìm kiếm), hộp thư chỉ của
+  người chặn bị ẩn.
 - `chat_states` — theo từng người và người bạn: `last_read_message_id` (đếm tin chưa đọc, “Đã xem”).
 - `message_reactions` — một dòng cho mỗi người và mỗi tin (`PRIMARY KEY (message_id, user_id)`), nên
   chính cơ sở dữ liệu chặn trùng khi ai đó đổi emoji; `emoji` chỉ nhận giá trị trong
@@ -127,9 +172,9 @@ dùng, bạn bè, tin nhắn, mốc đã đọc, đang nhập, thống kê), qu�
 SQL injection, việc dùng index ở mức 10 000 dòng, và các luồng trên trình duyệt qua test client của
 Flask: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu
 hộp thư → huỷ kết bạn → đổi mật khẩu — cộng với các quy tắc bảo mật và hiệu năng thêm sau:
-dashboard chỉ quản trị viên và không có nội dung tin nhắn (`tests/test_dashboard_admin.py`), chặn
-open redirect (`tests/test_login_redirect.py`), quy tắc bắt buộc `FLASK_SECRET_KEY` khi khởi động
-(`tests/test_app_config.py`), giới hạn đăng nhập sai (`tests/test_login_rate_limit.py`), pool kết nối
+dashboard chỉ theo `ADMIN_EMAILS` và không có nội dung tin nhắn (`tests/test_dashboard_admin.py`), chặn
+open redirect (`tests/test_login_redirect.py`), quy tắc khoá phiên khi khởi động
+(`tests/test_app_config.py`), giới hạn tần suất (`tests/test_login_rate_limit.py`), pool kết nối
 (`tests/test_db_pool.py`) và hạn mức truy vấn của một lần poll (`tests/test_poll_queries.py`).
 Cảm xúc có bộ test riêng (`tests/test_reactions.py`: một emoji cho mỗi người mỗi tin, tin đã thu hồi,
 cuộc trò chuyện khác, emoji ngoài danh sách cho phép), và `tests/test_webapp.py` kiểm tra rằng thân
@@ -137,3 +182,9 @@ JSON không phải object trả `400` — không bao giờ `500` — ở gửi, 
 `tests/test_input_hardening.py` quét toàn bộ bề mặt nhận dữ liệu (tham số query, `reply_to`, đăng ký,
 hồ sơ, mật khẩu, thân tin nhắn, token CSRF) với các giá trị sai kiểu — `[1, 2]`, `true`, `1.5`,
 `1e999`, NUL, chuỗi quá dài — khẳng định `400` và không ghi dòng nào.
+`tests/test_vulnerabilities.py` giữ các lỗ hổng đã bịt (dashboard theo email, open redirect,
+`session_version`, header/CSP + nonce, 413, IDOR sửa/thu hồi tin, race lời mời 25 vòng, hash giả chống
+lộ email qua thời gian); `tests/test_new_features.py` phủ chặn người dùng, tìm người dùng và ghim tin
+(gồm IDOR ghim, trần 5 tin với 12 luồng, race chặn ↔ lời mời, XSS trong tên/nội dung);
+`tests/test_migration.py` dựng DB từ `tests/fixtures/schema_v1.sql`, chạy migration **hai lần** rồi
+so từng cột/kiểu/thứ tự với `schema.sql` mới.
