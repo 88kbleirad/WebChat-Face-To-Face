@@ -26,6 +26,7 @@ import base64
 import io
 import os
 import secrets
+import time
 from datetime import date, datetime, timedelta
 from functools import wraps
 from typing import Any, Callable
@@ -90,6 +91,12 @@ RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để 
 RECOMMEND_LIMIT = 12  # số gợi ý người học mới
 CHART_DAYS = 7  # khoảng ngày mặc định của dashboard
 ONLINE_WINDOW = timedelta(minutes=5)  # coi là "đang hoạt động" nếu thấy trong 5 phút
+
+# Giới hạn đăng nhập sai: tối đa LOGIN_MAX_ATTEMPTS lần trong LOGIN_WINDOW_SECONDS,
+# đếm riêng theo từng cặp (email, IP) để không khoá oan người dùng khác.
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_WINDOW_SECONDS = 600  # 10 phút
+MAX_TRACKED_LOGIN_FAILURES = 1000  # dọn bớt bộ nhớ khi có quá nhiều cặp (email, IP)
 
 # Ngôn ngữ cho ô chọn hồ sơ; cờ hiển thị bằng emoji nên không cần gọi mạng
 LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -374,11 +381,58 @@ def login_page():
     return render_template("login.html", form={})
 
 
+# --------------------------------------------------------------------------- #
+# Giới hạn đăng nhập sai (mặc định 5 lần / 10 phút theo email + IP)
+# --------------------------------------------------------------------------- #
+_login_failures: dict[tuple[str, str], list[float]] = {}
+
+
+def _now() -> float:
+    """Đồng hồ đơn điệu cho giới hạn đăng nhập (test có thể thay bằng đồng hồ giả)."""
+    return time.monotonic()
+
+
+def _login_attempt_key(email: str) -> tuple[str, str]:
+    """Khoá đếm lỗi đăng nhập: (email chữ thường, IP của client)."""
+    return (email.strip().lower(), request.remote_addr or "")
+
+
+def _login_blocked(key: tuple[str, str]) -> bool:
+    """True nếu cặp (email, IP) này đã sai quá số lần cho phép trong cửa sổ."""
+    now = _now()
+    stamps = [stamp for stamp in _login_failures.get(key, ()) if now - stamp < LOGIN_WINDOW_SECONDS]
+    if stamps:
+        _login_failures[key] = stamps
+    else:
+        _login_failures.pop(key, None)
+    return len(stamps) >= LOGIN_MAX_ATTEMPTS
+
+
+def _record_login_failure(key: tuple[str, str]) -> None:
+    """Ghi nhận một lần đăng nhập sai (dọn bớt mục hết hạn nếu nhớ quá nhiều)."""
+    if len(_login_failures) >= MAX_TRACKED_LOGIN_FAILURES:
+        now = _now()
+        for stale in [
+            other for other, stamps in _login_failures.items()
+            if not stamps or now - stamps[-1] >= LOGIN_WINDOW_SECONDS
+        ]:
+            _login_failures.pop(stale, None)
+    _login_failures.setdefault(key, []).append(_now())
+
+
 @app.post("/login")
 def login_submit():
     """Kiểm tra email/mật khẩu và mở phiên đăng nhập."""
     email = (request.form.get("email") or "").strip()
     password = request.form.get("password") or ""
+
+    key = _login_attempt_key(email)
+    if _login_blocked(key):
+        flash(
+            "Bạn đã đăng nhập sai quá nhiều lần. Hãy thử lại sau ít phút.",
+            "error",
+        )
+        return render_template("login.html", form={"email": email}), 429
 
     try:
         user = db.get_user_by_email(email) if email else None
@@ -386,9 +440,11 @@ def login_submit():
         user = None
 
     if user is None or not check_password_hash(user["password_hash"], password):
+        _record_login_failure(key)
         flash("Email hoặc mật khẩu không đúng.", "error")
         return render_template("login.html", form={"email": email}), 401
 
+    _login_failures.pop(key, None)  # đăng nhập đúng -> xoá bộ đếm của cặp này
     session.clear()
     session["user_id"] = user["id"]
     db.touch_last_seen(user["id"])
