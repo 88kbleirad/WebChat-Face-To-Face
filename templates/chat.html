@@ -100,7 +100,7 @@
   var lastId = Number(box.dataset.lastId || 0);
   var firstId = Number(box.dataset.firstId || 0);
   var peerLastRead = Number(box.dataset.peerLastRead || 0);
-  var POLL_MS = 3000;
+  var POLL_MS = 2000;  // nhịp poll: tin mới tới người kia trong ≤ 3 giây (kể cả độ trễ mạng)
   var mode = "send";
   var editId = null;
   var replyTo = null;
@@ -312,7 +312,14 @@
 
   function poll() {
     call("/api/messages/" + peerId + "?after=" + lastId)
-      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (res) {
+        if (res.status === 403) {
+          clearInterval(pollTimer);
+          showError("Bạn không còn là bạn bè với người này — hãy tải lại trang.");
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then(function (data) {
         if (!data) return;
         var added = 0;
@@ -408,7 +415,7 @@
   setTyping(box.dataset.typing === "1");
   applySeen(peerLastRead);
   scrollDown();
-  setInterval(poll, POLL_MS);
+  var pollTimer = setInterval(poll, POLL_MS);
 })();
 </script>
 {% endblock %}
