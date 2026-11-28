@@ -107,6 +107,9 @@
   var editId = null;
   var replyTo = null;
   var lastTypingAt = 0;
+  // Số thứ tự thao tác cảm xúc theo từng bong bóng: mạng chậm làm phản hồi cũ về sau
+  // thì phản hồi đó bị bỏ qua, không ghi đè trạng thái mới hơn.
+  var reactionSeq = {};
 
   function headers() {
     return {
@@ -405,21 +408,26 @@
   }
 
   function sendReaction(node, method, emoji) {
+    var messageId = node.dataset.id;
+    var seq = reactionSeq[messageId] = (reactionSeq[messageId] || 0) + 1;
     var options = { method: method };
     if (method === "PUT") options.body = JSON.stringify({ emoji: emoji });
-    call("/api/messages/" + peerId + "/" + node.dataset.id + "/reaction", options)
+    call("/api/messages/" + peerId + "/" + messageId + "/reaction", options)
       .then(function (res) {
         return res.json().catch(function () { return {}; })
           .then(function (data) { return { ok: res.ok, data: data }; });
       })
       .then(function (result) {
+        if (seq !== reactionSeq[messageId]) return;  // thao tác mới hơn đã gửi đi
         if (!result.ok || !result.data.message) {
           showError(result.data.error || "không thả được cảm xúc");
           return;
         }
         syncExisting(result.data.message);  // vẽ lại bong bóng kèm chip cảm xúc mới
       })
-      .catch(function (err) { showError(err.message); });
+      .catch(function (err) {
+        if (seq === reactionSeq[messageId]) showError(err.message);
+      });
   }
 
   function poll() {
