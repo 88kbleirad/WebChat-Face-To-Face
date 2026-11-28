@@ -6,7 +6,7 @@
   <title>{% block title %}WebChat{% endblock %}</title>
   <link rel="icon" href="data:,">
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <script>
+  <script nonce="{{ csp_nonce() }}">
     // Đặt giao diện đã chọn TRƯỚC khi vẽ trang để không bị nháy màu
     (function () {
       try {
@@ -32,10 +32,11 @@
         Trò chuyện<span class="badge" id="unread-badge" hidden></span>
       </a>
       <a class="navlink {{ 'active' if request.endpoint == 'friends_page' }}" href="{{ url_for('friends_page') }}">Bạn bè</a>
+      <a class="navlink {{ 'active' if request.endpoint == 'search_page' }}" href="{{ url_for('search_page') }}">Tìm bạn</a>
       <a class="navlink {{ 'active' if request.endpoint == 'notifications_page' }}" href="{{ url_for('notifications_page') }}">
         Thông báo<span class="badge" id="notif-badge" hidden></span>
       </a>
-      {% if g.user.role == 'admin' %}
+      {% if is_admin() %}
         <a class="navlink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}">Thống kê</a>
       {% endif %}
     </nav>

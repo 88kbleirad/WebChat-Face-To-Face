@@ -1,13 +1,14 @@
 -- Schema cơ sở dữ liệu cho WebChat (Flask + MySQL)
 -- Chạy: mysql -u root < schema.sql (hoặc import qua phpMyAdmin)
 --
--- Sáu bảng:
+-- Bảy bảng:
 --   users             : tài khoản + hồ sơ học ngôn ngữ
 --   friend_requests   : lời mời kết bạn (pending / accepted / rejected)
---   messages          : tin nhắn giữa hai người dùng (có trả lời / sửa / thu hồi)
+--   messages          : tin nhắn giữa hai người dùng (có trả lời / sửa / thu hồi / ghim)
 --   message_reactions : cảm xúc (emoji) của từng người cho từng tin nhắn
 --   chat_states       : con trỏ "đã đọc đến tin nhắn nào" của từng người trong từng cặp
 --   typing_state      : tín hiệu "đang nhập..." (mỗi người một dòng, tự hết hạn theo thời gian)
+--   user_blocks       : danh sách chặn một chiều (blocker_id chặn blocked_id)
 
 CREATE DATABASE IF NOT EXISTS webchat_db
   CHARACTER SET utf8mb4
@@ -28,6 +29,8 @@ CREATE TABLE IF NOT EXISTS users (
   learning_language VARCHAR(40) NULL,
   profile_pic       VARCHAR(255) NULL,
   is_onboarded      TINYINT(1) NOT NULL DEFAULT 0,
+  -- Tăng mỗi lần đổi / đặt lại mật khẩu: phiên cũ mang số cũ tự hết hiệu lực
+  session_version   INT NOT NULL DEFAULT 0,
   created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   last_seen_at      DATETIME NULL,
   UNIQUE KEY uq_users_email (email),
@@ -63,6 +66,8 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   edited_at   DATETIME NULL,
   deleted_at  DATETIME NULL,
+  -- NULL = không ghim, có giá trị = thời điểm tin được ghim trong hội thoại
+  pinned_at   DATETIME NULL,
   INDEX idx_messages_room (user_a_id, user_b_id, id),
   INDEX idx_messages_created_at (created_at),
   INDEX idx_messages_sender (sender_id, created_at),
@@ -120,4 +125,19 @@ CREATE TABLE IF NOT EXISTS typing_state (
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
   CONSTRAINT fk_typing_state_peer
     FOREIGN KEY (peer_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Danh sách chặn MỘT CHIỀU: A chặn B không có nghĩa B chặn A, nên khoá chính là cả cặp
+-- (blocker_id, blocked_id) và không có "trạng thái" nào khác. Tự chặn mình bị CHECK chặn,
+-- còn xoá tài khoản thì dòng chặn liên quan cũng biến mất theo (ON DELETE CASCADE).
+CREATE TABLE IF NOT EXISTS user_blocks (
+  blocker_id INT NOT NULL,
+  blocked_id INT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (blocker_id, blocked_id),
+  CONSTRAINT fk_user_blocks_blocker
+    FOREIGN KEY (blocker_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_user_blocks_blocked
+    FOREIGN KEY (blocked_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT chk_user_blocks_not_self CHECK (blocker_id <> blocked_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

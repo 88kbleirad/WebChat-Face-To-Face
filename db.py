@@ -17,7 +17,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, time as time_of_day, timedelta
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 import mysql.connector
 import pandas as pd
@@ -60,6 +60,26 @@ PASSWORD_MAX_LEN = 128
 
 VALID_REQUEST_STATUSES = ("pending", "accepted", "rejected")
 
+# Tìm người dùng: từ khoá 2..50 ký tự, mỗi trang 12 người, chặn trang tối đa 1000
+SEARCH_MIN_LEN = 2
+SEARCH_MAX_LEN = 50
+SEARCH_PER_PAGE = 12
+SEARCH_MAX_PER_PAGE = 50
+SEARCH_MAX_PAGE = 1000
+
+# Mỗi hội thoại chỉ ghim được tối đa ngần này tin
+MAX_PINNED_PER_CONVERSATION = 5
+
+# Một trong hai người đã chặn người kia: dùng CHUNG một thông báo cho cả hai chiều
+# để không lộ ai là người chặn.
+BLOCKED_REQUEST_MESSAGE = "Không thể gửi lời mời kết bạn cho người dùng này."
+
+# Hai mã lỗi MySQL chỉ có nghĩa "thử lại được" với các transaction ngắn dưới đây:
+# 1213 = deadlock (InnoDB đã tự rollback transaction này), 1205 = hết hạn chờ khoá.
+DEADLOCK_ERRNOS = (1213, 1205)
+DEADLOCK_MAX_ATTEMPTS = 3  # 1 lần chạy + tối đa 2 lần thử lại
+DEADLOCK_RETRY_DELAY_SECONDS = 0.015  # 15 ms, 30 ms cho hai lần thử lại
+
 # Cảm xúc cho tin nhắn: chỉ nhận đúng danh sách này (frontend đọc lại từ đây), nên không
 # có chuyện người dùng nhét văn bản tuỳ ý vào cột emoji. Không emoji nào chứa ':' hay ','.
 VALID_REACTIONS: tuple[str, ...] = ("👍", "❤️", "😂", "😮", "😢", "🎉", "🔥")
@@ -80,6 +100,7 @@ USER_FIELDS = (
     "is_onboarded",
     "created_at",
     "last_seen_at",
+    "session_version",
 )
 
 
@@ -331,6 +352,58 @@ def _select_user_fields(alias: str = "u") -> str:
     return ", ".join(f"{alias}.{field}" for field in USER_FIELDS)
 
 
+def _lock_users(cursor: Any, first_id: int, second_id: int) -> set[int]:
+    """Khoá hai hàng ``users`` theo thứ tự id, trả về tập id thực sự có trong DB.
+
+    Mọi thao tác ảnh hưởng cả hai người và có ghi hàng CON của ``users`` (gửi lời mời,
+    chấp nhận/từ chối lời mời, chặn, ghim tin, thả cảm xúc) phải gọi hàm này TRƯỚC mọi
+    câu ghi khác. Khoá luôn được lấy theo chiều tăng của id nên hai transaction ngược
+    chiều không thể giữ chéo khoá của nhau, và vì mọi hàm đều bắt đầu từ đây nên thứ tự
+    khoá giữa các hàm là như nhau.
+
+    Vì sao cần: một câu UPDATE/INSERT hàng con (``friend_requests.status``,
+    ``message_reactions``) khiến InnoDB lấy thêm khoá chia sẻ (S) trên hàng cha
+    ``users`` cho ràng buộc khoá ngoại — tức là "con trước, cha sau". Nếu hàm nào đó
+    chạm hàng con trước rồi mới tới ``users`` thì hai transaction ngược chiều khoá chéo
+    nhau (MySQL 1213), đúng như đua "chặn người dùng ↔ gửi/chấp nhận lời mời" hay
+    "ghim tin ↔ thả cảm xúc". Riêng câu DELETE hàng con không kiểm tra khoá ngoại nên
+    không lấy khoá cha (``unblock_user`` vì thế không cần gọi hàm này).
+    """
+    cursor.execute(
+        "SELECT id FROM users WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+        (first_id, second_id),
+    )
+    return {int(row["id"]) for row in cursor.fetchall() or []}
+
+
+def _retry_on_deadlock(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Chạy lại một transaction ngắn khi MySQL báo deadlock/hết hạn chờ khoá.
+
+    Deadlock (1213) luôn làm InnoDB rollback TRỌN transaction bị chọn, nên chạy lại
+    nguyên hàm là an toàn (không có thay đổi nào được ghi dở). Dù thứ tự khoá đã được
+    cố định, đua "chặn ↔ gửi/chấp nhận lời mời" vẫn có thể chạm 1213 ở đường biên (gap
+    lock của ``INSERT``/``DELETE`` trên cùng chỉ mục), nên các hàm ghi có khoá hai người
+    được bọc ở đây: tối đa ``DEADLOCK_MAX_ATTEMPTS`` lần, chờ 15/30 ms.
+
+    Lỗi khác (kể cả ``ValueError``) được ném nguyên như trước — chỉ hai errno trong
+    ``DEADLOCK_ERRNOS`` mới được thử lại.
+    """
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        for attempt in range(1, DEADLOCK_MAX_ATTEMPTS + 1):
+            try:
+                return func(*args, **kwargs)
+            except Error as e:
+                if e.errno not in DEADLOCK_ERRNOS or attempt == DEADLOCK_MAX_ATTEMPTS:
+                    raise
+                time.sleep(DEADLOCK_RETRY_DELAY_SECONDS * attempt)
+        raise AssertionError("không tới được đây")  # pragma: no cover
+
+    wrapper.__name__ = getattr(func, "__name__", "wrapper")
+    wrapper.__doc__ = func.__doc__
+    return cast(Callable[..., Any], wrapper)
+
+
 # --------------------------------------------------------------------------- #
 # Người dùng
 # --------------------------------------------------------------------------- #
@@ -393,6 +466,19 @@ def get_password_hash(user_id: int) -> str | None:
     user_id = _check_positive_int(user_id, "user_id")
     with connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,))
+        row = cursor.fetchone()
+    return str(row[0]) if row else None
+
+
+def get_user_email(user_id: int) -> str | None:
+    """Đọc email của một người dùng (None nếu id không tồn tại).
+
+    Dùng cho các luồng chỉ cần địa chỉ đăng nhập (VD: hiển thị lại email khi
+    yêu cầu đổi mật khẩu) mà không phải kéo cả hồ sơ công khai về.
+    """
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT email FROM users WHERE id = %s", (user_id,))
         row = cursor.fetchone()
     return str(row[0]) if row else None
 
@@ -489,15 +575,23 @@ def get_friend_request_between(user_id: int, other_id: int) -> dict[str, Any] | 
         return cast("dict[str, Any] | None", cursor.fetchone())
 
 
+@_retry_on_deadlock
 def send_friend_request(sender_id: int, recipient_id: int) -> int:
     """Gửi lời mời kết bạn, trả về id của lời mời.
 
     Mỗi cặp người dùng chỉ có một dòng: nếu trước đó đã có lời mời bị từ chối,
     dòng đó được đặt lại thành 'pending' theo chiều mới.
 
+    Câu lệnh ĐẦU TIÊN của transaction khoá hai hàng ``users`` theo thứ tự id; câu
+    kiểm tra quan hệ hiện có cũng dùng ``FOR UPDATE``. Nhờ vậy hai lời mời ngược chiều
+    gửi cùng lúc không thể cùng thấy "chưa có dòng nào" rồi chèn hai dòng chờ cho một
+    cặp, và thao tác này không deadlock với các thao tác đôi khác (chặn, ghim tin).
+    Transaction ngắn này vẫn tự thử lại khi MySQL báo deadlock/hết hạn chờ khoá
+    (``_retry_on_deadlock``) — đua "chặn ↔ lời mời" có thể chạm 1213 ở đường biên gap lock.
+
     Raises:
-        ValueError: Tự gửi cho mình, người nhận không tồn tại,
-            đã là bạn bè, hoặc đang có lời mời chờ.
+        ValueError: Tự gửi cho mình, người nhận không tồn tại, một trong hai người
+            đã chặn người kia, đã là bạn bè, hoặc đang có lời mời chờ.
     """
     sender_id = _check_positive_int(sender_id, "sender_id")
     recipient_id = _check_positive_int(recipient_id, "recipient_id")
@@ -505,16 +599,29 @@ def send_friend_request(sender_id: int, recipient_id: int) -> int:
         raise ValueError("Không thể tự gửi lời mời kết bạn cho chính mình.")
 
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
-        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
-        if cursor.fetchone() is None:
+        locked_ids = _lock_users(cursor, sender_id, recipient_id)
+        if recipient_id not in locked_ids:
             raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
+
+        # Chặn theo CẢ HAI chiều, cùng một thông báo để không lộ ai chặn ai.
+        cursor.execute(
+            """
+            SELECT 1 FROM user_blocks
+             WHERE (blocker_id = %s AND blocked_id = %s)
+                OR (blocker_id = %s AND blocked_id = %s)
+             LIMIT 1 FOR UPDATE
+            """,
+            (sender_id, recipient_id, recipient_id, sender_id),
+        )
+        if cursor.fetchone() is not None:
+            raise ValueError(BLOCKED_REQUEST_MESSAGE)
 
         cursor.execute(
             """
             SELECT id, status FROM friend_requests
              WHERE (sender_id = %s AND recipient_id = %s)
                 OR (sender_id = %s AND recipient_id = %s)
-             LIMIT 1
+             LIMIT 1 FOR UPDATE
             """,
             (sender_id, recipient_id, recipient_id, sender_id),
         )
@@ -547,15 +654,32 @@ def send_friend_request(sender_id: int, recipient_id: int) -> int:
     return request_id
 
 
+@_retry_on_deadlock
 def _respond_to_request(user_id: int, request_id: int, status: str) -> bool:
-    """Người nhận đổi trạng thái lời mời; trả về True nếu có dòng được cập nhật."""
+    """Người nhận đổi trạng thái lời mời; trả về True nếu có dòng được cập nhật.
+
+    Hai hàng ``users`` của cặp được khoá TRƯỚC khi chạm ``friend_requests`` — cùng thứ
+    tự với ``send_friend_request``/``block_user``. Lý do: ``UPDATE friend_requests`` còn
+    khiến InnoDB lấy khoá chia sẻ trên hàng cha ``users`` (ràng buộc khoá ngoại), nên
+    nếu lấy hàng lời mời trước thì đua "chặn ↔ chấp nhận lời mời" sẽ deadlock 1213.
+    Câu đọc đầu tiên chỉ là đọc snapshot (không khoá) để biết cặp người dùng.
+    """
     user_id = _check_positive_int(user_id, "user_id")
     request_id = _check_positive_int(request_id, "request_id")
     status = _check_choice(status, "status", VALID_REQUEST_STATUSES)
     if status == "pending":
         raise ValueError("Không thể đặt lại trạng thái 'pending' bằng hàm này.")
 
-    with connection_scope() as conn, conn.cursor() as cursor:
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            "SELECT sender_id, recipient_id, status FROM friend_requests WHERE id = %s",
+            (request_id,),
+        )
+        row = cursor.fetchone()
+        # Chỉ người nhận, chỉ khi đang 'pending' — giống đúng điều kiện của câu UPDATE.
+        if row is None or int(row["recipient_id"]) != user_id or row["status"] != "pending":
+            return False
+        _lock_users(cursor, int(row["sender_id"]), int(row["recipient_id"]))
         cursor.execute(
             """
             UPDATE friend_requests
@@ -691,18 +815,37 @@ def remove_friend(user_id: int, peer_id: int) -> bool:
         return cursor.rowcount == 1
 
 
-def update_password(user_id: int, password_hash: str) -> None:
-    """Đổi hash mật khẩu (app.py kiểm tra mật khẩu cũ và băm mật khẩu mới)."""
+def update_password(user_id: int, password_hash: str) -> int:
+    """Đổi hash mật khẩu và tăng ``session_version`` lên 1 (app.py kiểm tra/biến đổi mật khẩu).
+
+    ``session_version`` tăng mỗi lần đổi mật khẩu để mọi phiên đăng nhập cũ (còn giữ
+    giá trị cũ) trở nên vô hiệu.
+
+    Returns:
+        ``session_version`` MỚI của người dùng (đúng giá trị đã ghi vào DB).
+
+    Raises:
+        ValueError: Không tìm thấy người dùng.
+    """
     user_id = _check_positive_int(user_id, "user_id")
     _check_str(password_hash, "password_hash", MAX_PASSWORD_HASH_LEN)
     with connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute(
-            "UPDATE users SET password_hash = %s WHERE id = %s",
+            """
+            UPDATE users
+               SET password_hash = %s,
+                   session_version = COALESCE(session_version, 0) + 1
+             WHERE id = %s
+            """,
             (password_hash, user_id),
         )
+        missing = cursor.rowcount == 0
+        cursor.execute("SELECT session_version FROM users WHERE id = %s", (user_id,))
+        row = cursor.fetchone()
         conn.commit()
-        if cursor.rowcount == 0:
+        if missing:
             raise ValueError(f"Không tìm thấy người dùng id={user_id}.")
+        return int(row[0]) if row else 0
 
 
 def get_friend_ids(user_id: int) -> set[int]:
@@ -745,6 +888,10 @@ def get_recommended_users(user_id: int, limit: int = 12) -> list[dict[str, Any]]
              WHERE u.id <> me.id
                AND u.is_onboarded = 1
                AND (fr.id IS NULL OR fr.status <> 'accepted')
+               AND NOT EXISTS (
+                     SELECT 1 FROM user_blocks b
+                      WHERE (b.blocker_id = me.id AND b.blocked_id = u.id)
+                         OR (b.blocker_id = u.id AND b.blocked_id = me.id))
              ORDER BY (fr.status = 'pending') DESC,
                       language_match DESC,
                       u.created_at DESC,
@@ -752,6 +899,193 @@ def get_recommended_users(user_id: int, limit: int = 12) -> list[dict[str, Any]]
              LIMIT %s
             """,
             (user_id, limit),
+        )
+        return list(cursor.fetchall() or [])
+
+
+# --------------------------------------------------------------------------- #
+# Chặn người dùng & tìm người dùng
+# --------------------------------------------------------------------------- #
+def search_users(
+    user_id: int,
+    query: str,
+    page: int = 1,
+    per_page: int = SEARCH_PER_PAGE,
+) -> dict[str, Any]:
+    """Tìm người học khác theo họ tên HOẶC nơi ở (không tìm theo email).
+
+    - Từ khoá 2..50 ký tự; ký tự đại diện của LIKE (``%``, ``_``, ``\\``) được
+      escape nên mẫu chỉ khớp đúng văn bản người dùng gõ.
+    - Bỏ qua chính mình, người chưa khai báo hồ sơ (``is_onboarded = 0``) và người
+      đang chặn / bị chặn theo cả hai chiều.
+    - ``page`` được kẹp trong 1..``SEARCH_MAX_PAGE``, ``per_page`` trong
+      1..``SEARCH_MAX_PER_PAGE``; lấy dư một dòng để biết còn trang sau.
+
+    Returns:
+        ``{"users": [...], "page": int, "has_more": bool}`` — mỗi người dùng có thêm
+        khoá ``relation`` đúng ngữ nghĩa của ``get_recommended_users``
+        (None / 'pending_out' / 'pending_in' / 'rejected' / 'accepted').
+
+    Raises:
+        ValueError: Từ khoá sai độ dài, chứa ký tự NUL, hoặc tham số không phải số.
+    """
+    user_id = _check_positive_int(user_id, "user_id")
+    query = _check_str(query, "query", SEARCH_MAX_LEN).strip()
+    if len(query) < SEARCH_MIN_LEN:
+        raise ValueError(
+            f"Từ khoá tìm kiếm phải từ {SEARCH_MIN_LEN} đến {SEARCH_MAX_LEN} ký tự."
+        )
+    page = max(1, min(_check_non_negative_int(page, "page"), SEARCH_MAX_PAGE))
+    per_page = max(1, min(_check_non_negative_int(per_page, "per_page"), SEARCH_MAX_PER_PAGE))
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT u.id, u.full_name, u.bio, u.location, u.profile_pic,
+                   u.native_language, u.learning_language,
+                   CASE
+                       WHEN fr.id IS NULL THEN NULL
+                       WHEN fr.status = 'pending' AND fr.sender_id = me.id THEN 'pending_out'
+                       WHEN fr.status = 'pending' THEN 'pending_in'
+                       ELSE fr.status
+                   END AS relation
+              FROM users u
+              JOIN users me ON me.id = %(me)s
+              LEFT JOIN friend_requests fr
+                     ON (fr.sender_id = me.id AND fr.recipient_id = u.id)
+                     OR (fr.sender_id = u.id AND fr.recipient_id = me.id)
+             WHERE u.id <> me.id
+               AND u.is_onboarded = 1
+               AND (u.full_name LIKE %(pattern)s OR u.location LIKE %(pattern)s)
+               AND NOT EXISTS (
+                     SELECT 1 FROM user_blocks b
+                      WHERE (b.blocker_id = me.id AND b.blocked_id = u.id)
+                         OR (b.blocker_id = u.id AND b.blocked_id = me.id))
+             ORDER BY u.full_name, u.id
+             LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            {
+                "me": user_id,
+                "pattern": _like_pattern(query),
+                "limit": per_page + 1,
+                "offset": (page - 1) * per_page,
+            },
+        )
+        rows = list(cursor.fetchall() or [])
+
+    has_more = len(rows) > per_page
+    return {"users": rows[:per_page], "page": page, "has_more": has_more}
+
+
+@_retry_on_deadlock
+def block_user(blocker_id: int, blocked_id: int) -> bool:
+    """Chặn một người dùng; trả về True nếu đây là lần chặn ĐẦU TIÊN.
+
+    Chặn là thao tác một chiều (chỉ ``blocker_id`` bị ảnh hưởng), nhưng hiệu ứng
+    lại hai chiều: lời mời kết bạn và tín hiệu "đang nhập" giữa hai người bị xoá,
+    hai người không còn gửi được lời mời cho nhau, và người chặn không còn thấy
+    người bị chặn trong hộp thư. Tin nhắn cũ được GIỮ NGUYÊN.
+
+    Gọi lại khi đã chặn là thao tác không đổi (False). Hai hàng ``users`` được khoá trước
+    mọi câu ghi khác (``_lock_users``) và transaction ngắn này tự thử lại khi MySQL báo
+    deadlock/hết hạn chờ khoá (``_retry_on_deadlock``).
+
+    Raises:
+        ValueError: Chặn chính mình hoặc người bị chặn không tồn tại.
+    """
+    blocker_id = _check_positive_int(blocker_id, "blocker_id")
+    blocked_id = _check_positive_int(blocked_id, "blocked_id")
+    if blocker_id == blocked_id:
+        raise ValueError("Không thể chặn chính mình.")
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        locked_ids = _lock_users(cursor, blocker_id, blocked_id)
+        if blocked_id not in locked_ids:
+            raise ValueError(f"Người dùng id={blocked_id} không tồn tại.")
+
+        cursor.execute(
+            "INSERT IGNORE INTO user_blocks (blocker_id, blocked_id) VALUES (%s, %s)",
+            (blocker_id, blocked_id),
+        )
+        created = cursor.rowcount == 1
+        cursor.execute(
+            """
+            DELETE FROM friend_requests
+             WHERE (sender_id = %s AND recipient_id = %s)
+                OR (sender_id = %s AND recipient_id = %s)
+            """,
+            (blocker_id, blocked_id, blocked_id, blocker_id),
+        )
+        cursor.execute(
+            """
+            DELETE FROM typing_state
+             WHERE (user_id = %s AND peer_id = %s)
+                OR (user_id = %s AND peer_id = %s)
+            """,
+            (blocker_id, blocked_id, blocked_id, blocker_id),
+        )
+        conn.commit()
+        return created
+
+
+@_retry_on_deadlock
+def unblock_user(blocker_id: int, blocked_id: int) -> bool:
+    """Bỏ chặn; trả về True nếu có dòng bị xoá, False nếu chưa từng chặn."""
+    blocker_id = _check_positive_int(blocker_id, "blocker_id")
+    blocked_id = _check_positive_int(blocked_id, "blocked_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "DELETE FROM user_blocks WHERE blocker_id = %s AND blocked_id = %s",
+            (blocker_id, blocked_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+def is_blocked_between(first_id: int, second_id: int) -> bool:
+    """True nếu một trong hai người đã chặn người kia (kiểm tra CẢ HAI chiều)."""
+    first_id = _check_positive_int(first_id, "first_id")
+    second_id = _check_positive_int(second_id, "second_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT 1 FROM user_blocks
+             WHERE (blocker_id = %s AND blocked_id = %s)
+                OR (blocker_id = %s AND blocked_id = %s)
+             LIMIT 1
+            """,
+            (first_id, second_id, second_id, first_id),
+        )
+        return cursor.fetchone() is not None
+
+
+def get_blocked_users(user_id: int) -> list[dict[str, Any]]:
+    """Danh sách người mà ``user_id`` đã chặn (kèm hồ sơ công khai và số tin chưa đọc).
+
+    Trả về cùng bộ trường như ``get_friends`` để template vẽ thẻ giống nhau; chặn mới
+    nhất đứng đầu.
+    """
+    user_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_select_user_fields()},
+                   ub.created_at AS blocked_at,
+                   (SELECT COUNT(*)
+                      FROM messages m
+                      LEFT JOIN chat_states cs
+                             ON cs.user_id = %(me)s AND cs.peer_id = u.id
+                     WHERE m.user_a_id = LEAST(%(me)s, u.id)
+                       AND m.user_b_id = GREATEST(%(me)s, u.id)
+                       AND m.sender_id = u.id
+                       AND m.deleted_at IS NULL
+                       AND m.id > COALESCE(cs.last_read_message_id, 0)) AS unread
+              FROM user_blocks ub
+              JOIN users u ON u.id = ub.blocked_id
+             WHERE ub.blocker_id = %(me)s
+             ORDER BY ub.created_at DESC, u.full_name, u.id
+            """,
+            {"me": user_id},
         )
         return list(cursor.fetchall() or [])
 
@@ -826,6 +1160,7 @@ _REACTION_FIELDS = (
 
 _MESSAGE_FIELDS = (
     "m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, "
+    "m.pinned_at, "
     "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at, "
     f"{_REACTION_FIELDS}"
 )
@@ -972,15 +1307,22 @@ def fetch_poll_batch(
     limit: int = 200,
     recent_limit: int = 20,
     query: str | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Đọc tin mới (hoặc tin cũ hơn) VÀ danh sách tin gần nhất trong MỘT truy vấn.
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Đọc tin mới (hoặc tin cũ hơn), danh sách tin gần nhất VÀ tin ghim trong MỘT truy vấn.
 
-    Giống ``fetch_messages`` nhưng gộp thêm ``recent`` (để thấy tin vừa sửa/thu hồi)
-    vào cùng câu SQL — một lần polling chỉ tốn 1 truy vấn cho phần tin nhắn.
+    Giống ``fetch_messages`` nhưng gộp thêm ``recent`` (để thấy tin vừa sửa/thu hồi) và
+    ``pinned`` vào CÙNG một câu SQL — một lần polling chỉ tốn 1 truy vấn cho phần tin
+    nhắn. Ba tập tin là ba nhánh ``UNION ALL`` có cột đánh dấu ``src``; cùng một id có
+    thể xuất hiện ở nhiều nhánh và được tách lại ở Python.
+
+    Nhánh ghim không lọc theo ``query``: panel tin ghim luôn là ghim của cả hội thoại,
+    tối đa ``MAX_PINNED_PER_CONVERSATION`` tin.
 
     Returns:
-        (messages, recent): ``messages`` sắp cũ → mới như ``fetch_messages``;
-        ``recent`` là ``recent_limit`` tin gần nhất, cũng sắp cũ → mới.
+        (messages, recent, pinned): ``messages`` sắp cũ → mới như ``fetch_messages``;
+        ``recent`` là ``recent_limit`` tin gần nhất, cũng sắp cũ → mới; ``pinned`` là
+        các tin đang ghim (row đầy đủ như ``messages``, có ``pinned_at`` / ``reactions_raw``
+        / ``reply_*``), tin ghim mới nhất trước.
     """
     user_a_id, user_b_id = _check_pair(user_id, peer_id)
     after_id = _check_non_negative_int(after_id, "after_id")
@@ -1018,24 +1360,38 @@ def fetch_poll_batch(
     recent_sql = f"SELECT 'recent' AS src, id FROM messages WHERE {where} ORDER BY id DESC LIMIT %s"
     recent_params = params + [recent_limit]
 
+    # Tin ghim: hai điều kiện hội thoại trần, KHÔNG kèm điều kiện ``query``.
+    pinned_sql = (
+        "SELECT 'pinned' AS src, id FROM messages "
+        "WHERE user_a_id = %s AND user_b_id = %s "
+        "AND pinned_at IS NOT NULL AND deleted_at IS NULL "
+        "ORDER BY pinned_at DESC, id DESC LIMIT %s"
+    )
+    pinned_params = [user_a_id, user_b_id, MAX_PINNED_PER_CONVERSATION]
+
     sql = (
         f"SELECT sel.src AS src, {_MESSAGE_FIELDS}\n"
-        f"  FROM ( ({messages_sql}) UNION ALL ({recent_sql}) ) sel\n"
+        f"  FROM ( ({messages_sql}) UNION ALL ({recent_sql}) UNION ALL ({pinned_sql}) ) sel\n"
         "  JOIN messages m ON m.id = sel.id\n"
         "  LEFT JOIN messages r ON r.id = m.reply_to_id\n"
         " ORDER BY m.id ASC"
     )
 
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
-        cursor.execute(sql, tuple(messages_params + recent_params))
+        cursor.execute(sql, tuple(messages_params + recent_params + pinned_params))
         rows = list(cursor.fetchall() or [])
 
     messages: dict[int, dict[str, Any]] = {}
     recent: dict[int, dict[str, Any]] = {}
+    pinned: dict[int, dict[str, Any]] = {}
+    targets = {"new": messages, "recent": recent, "pinned": pinned}
     for row in rows:  # đã sắp theo id tăng dần
-        target = messages if row["src"] == "new" else recent
-        target[int(row["id"])] = row
-    return list(messages.values()), list(recent.values())
+        targets[row["src"]][int(row["id"])] = row
+    # UNION ALL không giữ thứ tự của từng nhánh nên sắp lại tin ghim ở Python
+    pinned_rows = sorted(
+        pinned.values(), key=lambda row: (row["pinned_at"], int(row["id"])), reverse=True
+    )
+    return list(messages.values()), list(recent.values()), pinned_rows
 
 
 def get_message(message_id: int) -> dict[str, Any]:
@@ -1066,46 +1422,159 @@ def count_messages(user_id: int, peer_id: int) -> int:
         return int(row[0]) if row else 0
 
 
-def edit_message(user_id: int, message_id: int, body: str) -> bool:
-    """Sửa nội dung tin nhắn của chính mình; trả về True nếu có dòng được sửa."""
-    user_id = _check_positive_int(user_id, "user_id")
+def edit_message(user_id: int, peer_id: int, message_id: int, body: str) -> bool:
+    """Sửa nội dung tin nhắn của chính mình trong ĐÚNG hội thoại đã cho.
+
+    Tin nhắn phải nằm trong cặp ``(user_id, peer_id)`` đã sắp xếp; người đã huỷ kết bạn
+    cũng không thể sửa tin cũ bằng cách truyền ``peer_id`` của một hội thoại khác, và
+    ``peer_id`` chỉ để xác định hội thoại — người sửa vẫn phải là người gửi.
+
+    Returns:
+        True nếu có dòng được sửa; False nếu tin không nằm trong hội thoại này,
+        không phải tin của mình, hoặc đã bị thu hồi.
+
+    Raises:
+        ValueError: Id không hợp lệ, hai id trùng nhau, hoặc nội dung rỗng/quá dài.
+    """
+    actor_id = _check_positive_int(user_id, "user_id")
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
     message_id = _check_positive_int(message_id, "message_id")
     body = _check_text(body, "body")
     if body.strip() == "":
         raise ValueError("Nội dung tin nhắn không được để trống.")
 
-    with connection_scope() as conn, conn.cursor() as cursor:
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        if not _checked_message_in_pair(
+            cursor, message_id, user_a_id, user_b_id, require_active=False
+        ):
+            return False
         cursor.execute(
             """
             UPDATE messages
                SET body = %s, edited_at = NOW()
              WHERE id = %s AND sender_id = %s AND deleted_at IS NULL
             """,
-            (body, message_id, user_id),
+            (body, message_id, actor_id),
         )
         conn.commit()
         return cursor.rowcount == 1
 
 
-def delete_message(user_id: int, message_id: int) -> bool:
-    """Thu hồi tin nhắn của chính mình (xoá mềm nội dung, xoá luôn cảm xúc của tin)."""
-    user_id = _check_positive_int(user_id, "user_id")
+def delete_message(user_id: int, peer_id: int, message_id: int) -> bool:
+    """Thu hồi tin nhắn của chính mình trong ĐÚNG hội thoại đã cho.
+
+    Xoá mềm nội dung, bỏ ghim và xoá luôn cảm xúc của tin. Tin nhắn phải nằm trong cặp
+    ``(user_id, peer_id)`` đã sắp xếp để không thể thu hồi tin của hội thoại khác.
+
+    Returns:
+        True nếu có dòng được thu hồi; False nếu tin không nằm trong hội thoại này,
+        không phải tin của mình, hoặc đã bị thu hồi trước đó.
+
+    Raises:
+        ValueError: Id không hợp lệ hoặc hai id trùng nhau.
+    """
+    actor_id = _check_positive_int(user_id, "user_id")
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
     message_id = _check_positive_int(message_id, "message_id")
 
-    with connection_scope() as conn, conn.cursor() as cursor:
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        if not _checked_message_in_pair(
+            cursor, message_id, user_a_id, user_b_id, require_active=False
+        ):
+            return False
         cursor.execute(
             """
             UPDATE messages
-               SET body = '', deleted_at = NOW()
+               SET body = '', deleted_at = NOW(), pinned_at = NULL
              WHERE id = %s AND sender_id = %s AND deleted_at IS NULL
             """,
-            (message_id, user_id),
+            (message_id, actor_id),
         )
         revoked = cursor.rowcount == 1
         if revoked:  # thu hồi rồi thì cảm xúc không còn nghĩa lý gì
             cursor.execute("DELETE FROM message_reactions WHERE message_id = %s", (message_id,))
         conn.commit()
         return revoked
+
+
+@_retry_on_deadlock
+def set_pinned(user_id: int, peer_id: int, message_id: int, pinned: bool) -> bool:
+    """Ghim hoặc bỏ ghim một tin trong hội thoại.
+
+    Ghim lại tin đã ghim, hay bỏ ghim tin chưa ghim, đều là thao tác không đổi và trả
+    về True (idempotent). Mỗi hội thoại ghim tối đa ``MAX_PINNED_PER_CONVERSATION`` tin.
+
+    Hai hàng ``users`` được khoá trước (theo thứ tự id) rồi mới khoá hàng tin, cùng thứ
+    tự với ``send_friend_request``/``block_user`` nên không thể deadlock; transaction ngắn
+    này tự thử lại khi MySQL báo deadlock/hết hạn chờ khoá (``_retry_on_deadlock``).
+
+    Returns:
+        False nếu tin không thuộc hội thoại, đã bị thu hồi, hoặc hội thoại đã đủ tin ghim.
+
+    Raises:
+        ValueError: Id không hợp lệ, hai id trùng nhau, hoặc ``pinned`` không phải bool.
+    """
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    message_id = _check_positive_int(message_id, "message_id")
+    if not isinstance(pinned, bool):
+        raise ValueError(f"pinned phải là true/false, nhận {type(pinned).__name__}.")  # noqa: TRY004
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        _lock_users(cursor, user_a_id, user_b_id)
+        cursor.execute(
+            """
+            SELECT pinned_at, deleted_at FROM messages
+             WHERE id = %s AND user_a_id = %s AND user_b_id = %s
+             FOR UPDATE
+            """,
+            (message_id, user_a_id, user_b_id),
+        )
+        row = cursor.fetchone()
+        if row is None or row["deleted_at"] is not None:
+            conn.commit()  # nhả khoá đã lấy trước khi thoát
+            return False
+
+        if (row["pinned_at"] is not None) == pinned:
+            conn.commit()
+            return True  # đã đúng trạng thái muốn đặt
+
+        if pinned:
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS pinned_count FROM messages
+                 WHERE user_a_id = %s AND user_b_id = %s AND pinned_at IS NOT NULL
+                """,
+                (user_a_id, user_b_id),
+            )
+            counted = cursor.fetchone() or {}
+            if int(counted["pinned_count"] or 0) >= MAX_PINNED_PER_CONVERSATION:
+                conn.commit()
+                return False
+            cursor.execute(
+                "UPDATE messages SET pinned_at = NOW() WHERE id = %s AND pinned_at IS NULL",
+                (message_id,),
+            )
+        else:
+            cursor.execute(
+                "UPDATE messages SET pinned_at = NULL WHERE id = %s AND pinned_at IS NOT NULL",
+                (message_id,),
+            )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
+def get_pinned(user_id: int, peer_id: int) -> list[dict[str, Any]]:
+    """Các tin đang ghim của hội thoại, tin ghim MỚI NHẤT trước."""
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            f"{_MESSAGE_COLUMNS}"
+            " WHERE m.user_a_id = %s AND m.user_b_id = %s"
+            " AND m.pinned_at IS NOT NULL AND m.deleted_at IS NULL"
+            " ORDER BY m.pinned_at DESC, m.id DESC",
+            (user_a_id, user_b_id),
+        )
+        return list(cursor.fetchall() or [])
 
 
 def _fetch_reactions(cursor: Any, message_id: int) -> list[dict[str, Any]]:
@@ -1126,11 +1595,23 @@ def get_reactions(message_id: int) -> list[dict[str, Any]]:
         return _fetch_reactions(cursor, message_id)
 
 
-def _checked_message_in_pair(cursor: Any, message_id: int, user_a_id: int, user_b_id: int) -> bool:
-    """True nếu tin nhắn thuộc đúng hội thoại (và chưa bị thu hồi).
+def _checked_message_in_pair(
+    cursor: Any,
+    message_id: int,
+    user_a_id: int,
+    user_b_id: int,
+    *,
+    require_active: bool = True,
+) -> bool:
+    """True nếu tin nhắn thuộc đúng hội thoại (và, mặc định, chưa bị thu hồi).
+
+    Args:
+        require_active: True (mặc định) coi tin đã thu hồi là lỗi dữ liệu — dùng cho
+            thả cảm xúc; False chỉ trả về True/False như thường — dùng cho sửa/thu hồi
+            tin, nơi tin đã thu hồi phải lặng lẽ không đổi gì.
 
     Raises:
-        ValueError: Tin nhắn đã bị thu hồi nên không thể thả cảm xúc.
+        ValueError: Tin nhắn đã bị thu hồi (chỉ khi ``require_active``).
     """
     cursor.execute(
         "SELECT user_a_id, user_b_id, deleted_at FROM messages WHERE id = %s", (message_id,)
@@ -1138,7 +1619,7 @@ def _checked_message_in_pair(cursor: Any, message_id: int, user_a_id: int, user_
     row = cursor.fetchone()
     if row is None or (int(row["user_a_id"]), int(row["user_b_id"])) != (user_a_id, user_b_id):
         return False
-    if row["deleted_at"] is not None:
+    if row["deleted_at"] is not None and require_active:
         raise ValueError("Tin nhắn đã bị thu hồi nên không thể thả cảm xúc.")
     return True
 
@@ -1150,6 +1631,7 @@ def set_reaction(
 
     Mỗi người chỉ có một cảm xúc cho mỗi tin (khoá chính ``message_id, user_id``) nên
     thả emoji khác là đổi; dùng ``ON DUPLICATE KEY UPDATE`` để không có khe hở chèn trùng.
+    Hai hàng ``users`` của cặp được khoá trước câu ghi — xem ghi chú ở ``_lock_users``.
 
     Returns:
         Danh sách cảm xúc của tin sau khi ghi, hoặc ``None`` nếu tin nhắn không nằm
@@ -1168,6 +1650,11 @@ def set_reaction(
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
         if not _checked_message_in_pair(cursor, message_id, user_a_id, user_b_id):
             return None
+        # Khoá hai hàng users TRƯỚC khi chèn: câu INSERT này khiến InnoDB lấy khoá chia
+        # sẻ (S) trên hàng cha ``messages`` rồi tới ``users`` cho ràng buộc khoá ngoại,
+        # nên nếu không khoá users trước thì thao tác ghim tin (giữ users rồi xin hàng
+        # tin) và thả cảm xúc (giữ hàng tin rồi xin users) sẽ khoá chéo nhau — 1213.
+        _lock_users(cursor, user_a_id, user_b_id)
         cursor.execute(
             """
             INSERT INTO message_reactions (message_id, user_id, emoji)
@@ -1247,7 +1734,11 @@ def get_peer_last_read(user_id: int, peer_id: int) -> int:
 
 
 def count_unread(user_id: int) -> int:
-    """Tổng số tin nhắn chưa đọc từ mọi người bạn (dùng cho badge trên navbar)."""
+    """Tổng số tin nhắn chưa đọc từ mọi người bạn (dùng cho badge trên navbar).
+
+    Người mà ``user_id`` đã chặn không được tính; người bị chặn vẫn thấy hộp thư
+    của mình bình thường (chặn là thao tác một chiều về phía người chặn).
+    """
     user_id = _check_positive_int(user_id, "user_id")
     with connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute(
@@ -1260,6 +1751,8 @@ def count_unread(user_id: int) -> int:
                AND m.sender_id <> %(me)s
                AND m.deleted_at IS NULL
                AND m.id > COALESCE(cs.last_read_message_id, 0)
+               AND NOT EXISTS (SELECT 1 FROM user_blocks b
+                                WHERE b.blocker_id = %(me)s AND b.blocked_id = m.sender_id)
             """,
             {"me": user_id},
         )
@@ -1268,7 +1761,10 @@ def count_unread(user_id: int) -> int:
 
 
 def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
-    """Hộp thư: mỗi người bạn đã nhắn tin, tin cuối cùng và số tin chưa đọc."""
+    """Hộp thư: mỗi người bạn đã nhắn tin, tin cuối cùng và số tin chưa đọc.
+
+    Người mà ``user_id`` đã chặn bị bỏ khỏi hộp thư (tin nhắn vẫn còn trong DB).
+    """
     user_id = _check_positive_int(user_id, "user_id")
     limit = _check_non_negative_int(limit, "limit")
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
@@ -1293,6 +1789,8 @@ def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
               JOIN messages m ON m.id = c.last_id
               JOIN users u ON u.id = c.peer_id
               LEFT JOIN chat_states cs ON cs.user_id = %(me)s AND cs.peer_id = c.peer_id
+             WHERE NOT EXISTS (SELECT 1 FROM user_blocks b
+                                WHERE b.blocker_id = %(me)s AND b.blocked_id = c.peer_id)
              ORDER BY m.created_at DESC, m.id DESC
              LIMIT %(limit)s
             """,
@@ -1378,14 +1876,16 @@ def fetch_messages_between(
         end_date: Lọc đến hết ngày này (YYYY-MM-DD, bao gồm cả ngày). None = không lọc.
         with_body: False thì KHÔNG đọc cột ``body`` (dashboard chỉ cần số liệu tổng hợp,
             nhờ vậy nội dung tin nhắn không bao giờ rời khỏi MySQL vì trang thống kê).
+            Cột ``body_len`` (``CHAR_LENGTH(body)``) luôn có, để dashboard in được dạng
+            "[nội dung riêng tư · N ký tự]" mà không cần nội dung.
 
     Returns:
-        DataFrame các cột: id, sender_id, user_a_id, user_b_id (và body nếu with_body),
-        created_at — sắp xếp mới nhất trước.
+        DataFrame các cột: id, sender_id, user_a_id, user_b_id, created_at, body_len
+        (và body nếu with_body) — sắp xếp mới nhất trước.
     """
     # Không JOIN trong truy vấn này: so sánh trực tiếp trên created_at để dùng
     # index idx_messages_created_at (JOIN sẽ khiến optimizer chọn index khác).
-    columns = "id, sender_id, user_a_id, user_b_id, created_at"
+    columns = "id, sender_id, user_a_id, user_b_id, created_at, CHAR_LENGTH(body) AS body_len"
     if with_body:
         columns += ", body"
     query = f"SELECT {columns} FROM messages WHERE deleted_at IS NULL"

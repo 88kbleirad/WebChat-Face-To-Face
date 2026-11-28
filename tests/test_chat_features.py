@@ -51,7 +51,7 @@ def test_recalled_messages_are_not_unread():
     message_id = db.send_message(binh["id"], an["id"], "sắp thu hồi")
     assert db.count_unread(an["id"]) == 1
 
-    assert db.delete_message(binh["id"], message_id) is True
+    assert db.delete_message(binh["id"], an["id"], message_id) is True
     assert db.count_unread(an["id"]) == 0
     assert db.fetch_messages(an["id"], binh["id"], query="thu hồi") == []
 
@@ -86,7 +86,7 @@ def test_inbox_lists_conversations_newest_first_with_unread():
 def test_inbox_marks_recalled_last_message():
     an, binh = _pair()
     message_id = db.send_message(binh["id"], an["id"], "tin sẽ thu hồi")
-    db.delete_message(binh["id"], message_id)
+    db.delete_message(binh["id"], an["id"], message_id)
 
     conversation = db.get_conversations(an["id"])[0]
     assert conversation["last_deleted_at"] is not None
@@ -140,22 +140,22 @@ def test_reply_edit_and_recall():
         db.send_message(binh["id"], an["id"], "sai hội thoại", reply_to_id=other)
 
     # sửa: chỉ người gửi
-    assert db.edit_message(binh["id"], original, "hack") is False
-    assert db.edit_message(an["id"], original, "tin gốc (đã sửa)") is True
+    assert db.edit_message(binh["id"], an["id"], original, "hack") is False
+    assert db.edit_message(an["id"], binh["id"], original, "tin gốc (đã sửa)") is True
     edited = db.get_message(original)
     assert edited["body"] == "tin gốc (đã sửa)"
     assert edited["edited_at"] is not None
 
     # thu hồi: chỉ người gửi, nội dung bị xoá khỏi DB
-    assert db.delete_message(binh["id"], original) is False
-    assert db.delete_message(an["id"], original) is True
+    assert db.delete_message(binh["id"], an["id"], original) is False
+    assert db.delete_message(an["id"], binh["id"], original) is True
     deleted = db.get_message(original)
     assert deleted["deleted_at"] is not None
     assert deleted["body"] == ""
 
     # không sửa / thu hồi lại tin đã thu hồi
-    assert db.edit_message(an["id"], original, "sửa lại") is False
-    assert db.delete_message(an["id"], original) is False
+    assert db.edit_message(an["id"], binh["id"], original, "sửa lại") is False
+    assert db.delete_message(an["id"], binh["id"], original) is False
 
     # tin trả lời vẫn còn, trích dẫn biết tin gốc đã bị thu hồi
     still_there = db.get_message(reply_id)
@@ -167,11 +167,11 @@ def test_edit_and_delete_validate_input():
     an, binh = _pair()
     message_id = db.send_message(an["id"], binh["id"], "nội dung")
     with pytest.raises(ValueError, match="không được để trống"):
-        db.edit_message(an["id"], message_id, "   ")
+        db.edit_message(an["id"], binh["id"], message_id, "   ")
     with pytest.raises(ValueError):
-        db.edit_message(an["id"], message_id, "x" * (db.MAX_TEXT_BYTES + 1))
-    assert db.edit_message(an["id"], 999, "không tồn tại") is False
-    assert db.delete_message(an["id"], 999) is False
+        db.edit_message(an["id"], binh["id"], message_id, "x" * (db.MAX_TEXT_BYTES + 1))
+    assert db.edit_message(an["id"], binh["id"], 999, "không tồn tại") is False
+    assert db.delete_message(an["id"], binh["id"], 999) is False
 
 
 # --------------------------------------------------------------------------- #

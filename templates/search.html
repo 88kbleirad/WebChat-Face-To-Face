@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Tìm bạn — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <div>
+      <h1>Tìm người dùng</h1>
+      <p class="hint small">
+        Tìm theo họ tên hoặc nơi ở (không tìm theo email). Không thấy người đã chặn bạn,
+        người bạn đã chặn, hay người chưa khai báo hồ sơ.
+      </p>
+    </div>
+    <a class="btn ghost" href="{{ url_for('blocked_page') }}">Danh sách chặn</a>
+  </div>
+
+  <form class="search-form" method="get" action="{{ url_for('search_page') }}">
+    <input type="search" name="q" value="{{ query }}" minlength="2" maxlength="50"
+           placeholder="Tên hoặc nơi ở (2–50 ký tự)...">
+    <button type="submit" class="btn">Tìm</button>
+    {% if query %}<a class="btn ghost" href="{{ url_for('search_page') }}">Xoá</a>{% endif %}
+  </form>
+
+  {% if error %}
+    <p class="warn">{{ error }}</p>
+  {% elif query and not users %}
+    <p class="empty">Không tìm thấy ai khớp “{{ query }}”.</p>
+  {% endif %}
+
+  {% if users %}
+    <p class="hint small">
+      Trang {{ page }} — {{ users|length }} kết quả{% if has_more %} (còn trang sau){% endif %}.
+    </p>
+    <div class="grid grid-3">
+      {% for user in users %}{{ ui.suggest_card(user) }}{% endfor %}
+    </div>
+
+    <div class="actions pager">
+      {% if page > 1 %}
+        <a class="btn ghost" href="{{ url_for('search_page', q=query, page=page - 1) }}">← Trang trước</a>
+      {% endif %}
+      {% if has_more %}
+        <a class="btn ghost" href="{{ url_for('search_page', q=query, page=page + 1) }}">Trang sau →</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

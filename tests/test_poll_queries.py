@@ -14,7 +14,7 @@ import db
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
 PASSWORD = "matkhau123"
 APP_TABLES_RE = re.compile(
-    r"\b(users|messages|message_reactions|chat_states|typing_state|friend_requests)\b"
+    r"\b(users|messages|message_reactions|chat_states|typing_state|friend_requests|user_blocks)\b"
 )
 
 
@@ -128,16 +128,17 @@ def test_fetch_poll_batch_matches_fetch_messages_semantics():
         for index in range(30)
     ]
 
-    messages, recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[9], limit=5, recent_limit=3)
+    messages, recent, pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[9], limit=5, recent_limit=3)
     assert [m["body"] for m in messages] == ["tin 10", "tin 11", "tin 12", "tin 13", "tin 14"]
     assert [m["body"] for m in recent] == ["tin 27", "tin 28", "tin 29"]
+    assert pinned == []
     assert [m["id"] for m in messages] == [
         m["id"] for m in db.fetch_messages(an["id"], binh["id"], after_id=ids[9], limit=5)
     ]
     assert [m["id"] for m in recent] == [m["id"] for m in db.fetch_messages(an["id"], binh["id"], limit=3)]
 
     # tin được lấy 2 lần (vừa mới vừa nằm trong recent) vẫn trả về đúng ở cả hai danh sách
-    messages, recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[28], limit=10, recent_limit=5)
+    messages, recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[28], limit=10, recent_limit=5)
     assert [m["body"] for m in messages] == ["tin 29"]
     assert [m["body"] for m in recent] == [f"tin {index}" for index in range(25, 30)]
 
@@ -146,18 +147,18 @@ def test_fetch_poll_batch_before_and_search_and_empty():
     an, binh = _friends_pair()
     ids = [db.send_message(an["id"], binh["id"], f"tin {index}") for index in range(12)]
 
-    older, recent = db.fetch_poll_batch(an["id"], binh["id"], before_id=ids[6], limit=3, recent_limit=2)
+    older, recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], before_id=ids[6], limit=3, recent_limit=2)
     assert [m["body"] for m in older] == ["tin 3", "tin 4", "tin 5"]
     assert [m["body"] for m in recent] == ["tin 10", "tin 11"]
     assert [m["id"] for m in older] == [
         m["id"] for m in db.fetch_messages(an["id"], binh["id"], before_id=ids[6], limit=3)
     ]
 
-    nothing, recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[-1], limit=5, recent_limit=2)
+    nothing, recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=ids[-1], limit=5, recent_limit=2)
     assert nothing == []
     assert len(recent) == 2
 
-    found, _ = db.fetch_poll_batch(an["id"], binh["id"], limit=10, recent_limit=2, query="tin 7")
+    found, _recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], limit=10, recent_limit=2, query="tin 7")
     assert [m["body"] for m in found] == ["tin 7"]
 
 
@@ -171,6 +172,38 @@ def test_fetch_poll_batch_uses_one_query():
     assert len(_app_queries(captured)) == 1
 
 
+def test_poll_batch_carries_pinned_without_an_extra_query():
+    """Tin ghim phải đi kèm trong chính câu SQL đọc tin nhắn, không thêm truy vấn."""
+    an, binh = _friends_pair()
+    ids = [db.send_message(an["id"], binh["id"], f"tin {index}") for index in range(3)]
+    assert db.set_pinned(binh["id"], an["id"], ids[0], True) is True
+    assert db.set_pinned(an["id"], binh["id"], ids[2], True) is True
+
+    with _capture_queries() as captured:
+        messages, recent, pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
+
+    assert len(_app_queries(captured)) == 1
+    assert [row["id"] for row in pinned] == [ids[2], ids[0]]  # ghim mới nhất trước
+    assert all(row["pinned_at"] is not None for row in pinned)
+    assert all(row["body"] for row in pinned)  # row đầy đủ như ``messages``
+    assert [m["id"] for m in messages] == ids  # nhánh ghim không lấn nhánh tin thường
+    assert recent != []
+    assert [row["id"] for row in pinned] == [row["id"] for row in db.get_pinned(an["id"], binh["id"])]
+
+
+def test_poll_batch_pinned_branch_ignores_search_query():
+    """Panel tin ghim là ghim của cả hội thoại, không lọc theo từ khoá tìm kiếm."""
+    an, binh = _friends_pair()
+    pinned = db.send_message(an["id"], binh["id"], "nội dung đặc biệt")
+    db.send_message(an["id"], binh["id"], "tin thường")
+    assert db.set_pinned(an["id"], binh["id"], pinned, True) is True
+
+    found, _recent, pinned_rows = db.fetch_poll_batch(an["id"], binh["id"], query="tin thường")
+
+    assert [m["body"] for m in found] == ["tin thường"]
+    assert [row["id"] for row in pinned_rows] == [pinned]
+
+
 def test_poll_batch_carries_reactions_without_an_extra_query():
     """Cảm xúc phải đi kèm trong chính câu SQL đọc tin nhắn, không thêm truy vấn."""
     an, binh = _friends_pair()
@@ -178,7 +211,7 @@ def test_poll_batch_carries_reactions_without_an_extra_query():
     db.set_reaction(binh["id"], an["id"], message_id, "❤️")
 
     with _capture_queries() as captured:
-        messages, _recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
+        messages, _recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
 
     assert len(_app_queries(captured)) == 1
     assert db.parse_reactions(messages[0]["reactions_raw"]) == [

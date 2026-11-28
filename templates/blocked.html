@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Danh sách chặn — WebChat{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="section-head">
+    <h1>Người bạn đã chặn <span class="count">{{ users|length }}</span></h1>
+    <a class="btn ghost" href="{{ url_for('search_page') }}">Tìm người dùng</a>
+  </div>
+
+  {% if users %}
+    <p class="hint small">
+      Người bị chặn không gửi được lời mời kết bạn cho bạn và không hiện trong gợi ý, tìm kiếm
+      hay hộp thư của bạn. Bỏ chặn không tự kết bạn lại.
+    </p>
+    <div class="grid grid-4">
+      {% for user in users %}
+        <article class="user-card">
+          <div class="user-head">
+            {{ ui.avatar(user) }}
+            <div>
+              <h3>{{ user.full_name }}</h3>
+              {% if user.location %}<span class="muted small">📍 {{ user.location }}</span>{% endif %}
+            </div>
+          </div>
+          {{ ui.language_tags(user) }}
+          <div class="actions">
+            <form method="post" action="{{ url_for('unblock_user', user_id=user.id) }}"
+                  data-confirm="Bỏ chặn {{ user.full_name }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn ghost">Bỏ chặn</button>
+            </form>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Bạn chưa chặn ai.</p>
+  {% endif %}
+</section>
+{% endblock %}

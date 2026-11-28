@@ -28,12 +28,22 @@
         {% if search %}<a class="btn ghost" href="{{ url_for('chat_page', peer_id=peer.id) }}">Xoá lọc</a>{% endif %}
       </form>
       <a class="btn ghost" href="{{ url_for('inbox_page') }}">← Trò chuyện</a>
+      {{ ui.block_form(peer) }}
     </div>
   </div>
 
   {% if search %}
     <p class="hint small">Đang lọc theo “{{ search }}” — {{ messages|length }} tin nhắn khớp.</p>
   {% endif %}
+
+  <div class="pinned-bar" id="pinned-bar" {% if not pinned %}hidden{% endif %}>
+    <span class="pinned-label">Đã ghim</span>
+    <ul class="pinned-list" id="pinned-list">
+      {% for item in pinned %}
+        <li><button type="button" class="mini pinned-jump" data-id="{{ item.id }}">{{ item.body }}</button></li>
+      {% endfor %}
+    </ul>
+  </div>
 
   <div class="messages" id="messages"
        data-peer="{{ peer.id }}" data-me="{{ g.user.id }}"
@@ -80,7 +90,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 // Giao diện dựng bong bóng ở đây phải khớp macro message_bubble trong _macros.html
 (function () {
   "use strict";
@@ -144,6 +154,7 @@
       message.deleted ? "" : message.body,
       message.edited ? "1" : "0",
       message.deleted ? "1" : "0",
+      message.pinned ? "1" : "0",
       String(message.reply_to ? message.reply_to.id : 0),
       reactionsKey(message)
     ].join("|");
@@ -153,7 +164,7 @@
     if (node.dataset.signature) return node.dataset.signature;
     var body = node.dataset.deleted === "1" ? "" : node.querySelector(".text").textContent;
     return [node.dataset.sender, body, node.dataset.edited, node.dataset.deleted,
-            node.dataset.reply, node.dataset.reactions || ""].join("|");
+            node.dataset.pinned || "0", node.dataset.reply, node.dataset.reactions || ""].join("|");
   }
 
   function bubble(message) {
@@ -164,6 +175,7 @@
     el.dataset.sender = message.sender_id;
     el.dataset.edited = message.edited ? "1" : "0";
     el.dataset.deleted = message.deleted ? "1" : "0";
+    el.dataset.pinned = message.pinned ? "1" : "0";
     el.dataset.reply = message.reply_to ? message.reply_to.id : 0;
     el.dataset.reactions = reactionsKey(message);
     el.dataset.signature = signature(message);
@@ -211,6 +223,7 @@
       var actions = document.createElement("div");
       actions.className = "msg-actions";
       actions.append(actionButton("act-reply", "Trả lời"), actionButton("act-react", "Cảm xúc"));
+      actions.append(actionButton("act-pin", message.pinned ? "Bỏ ghim" : "Ghim"));
       if (mine) {
         actions.append(actionButton("act-edit", "Sửa"), actionButton("act-del", "Thu hồi"));
       }
@@ -354,6 +367,44 @@
       .then(function (data) {
         if (data.message) syncExisting(data.message);
         else showError(data.error || "không thu hồi được tin nhắn");
+        if (data.pinned) renderPinned(data.pinned);
+      })
+      .catch(function (err) { showError(err.message); });
+  }
+
+  // Thanh "Đã ghim": dựng lại mỗi lần server trả về danh sách ghim mới.
+  function renderPinned(items) {
+    var bar = document.getElementById("pinned-bar");
+    var list = document.getElementById("pinned-list");
+    if (!bar || !list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    (items || []).forEach(function (message) {
+      var li = document.createElement("li");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "mini pinned-jump";
+      button.dataset.id = message.id;
+      button.textContent = message.deleted ? "Tin nhắn đã bị thu hồi" : message.body;
+      li.append(button);
+      list.append(li);
+    });
+    bar.hidden = !(items && items.length);
+  }
+
+  function doPin(node, pinned) {
+    var messageId = node.dataset.id;
+    call("/api/messages/" + peerId + "/" + messageId + "/pin", { method: pinned ? "POST" : "DELETE" })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; })
+          .then(function (data) { return { ok: res.ok, data: data }; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data.message) {
+          showError(result.data.error || "không đổi được trạng thái ghim");
+          return;
+        }
+        syncExisting(result.data.message);
+        renderPinned(result.data.pinned);
       })
       .catch(function (err) { showError(err.message); });
   }
@@ -445,6 +496,7 @@
         var added = 0;
         (data.messages || []).forEach(function (message) { if (append(message)) added += 1; });
         (data.recent || []).forEach(syncExisting);
+        renderPinned(data.pinned);
         if (added) {
           call("/api/messages/" + peerId + "/read", { method: "POST" }).catch(function () {});
         }
@@ -496,6 +548,7 @@
     if (button.classList.contains("act-reply")) startReply(node);
     else if (button.classList.contains("act-react")) togglePicker(node);
     else if (button.classList.contains("act-edit")) startEdit(node);
+    else if (button.classList.contains("act-pin")) doPin(node, node.dataset.pinned !== "1");
     else if (button.classList.contains("act-del")) doDelete(Number(node.dataset.id));
     else if (button.classList.contains("pick-emoji") || button.classList.contains("reaction-chip")) {
       toggleReaction(node, button.dataset.emoji);
@@ -506,6 +559,14 @@
     input.value = "";
     clearComposeState();
     input.focus();
+  });
+
+  // Bấm một mục trong thanh "Đã ghim" -> cuộn tới đúng tin nhắn đó
+  document.getElementById("pinned-bar").addEventListener("click", function (event) {
+    var button = event.target.closest(".pinned-jump");
+    if (!button) return;
+    var node = existing(button.dataset.id);
+    if (node) node.scrollIntoView({ block: "center" });
   });
 
   input.addEventListener("input", function () {

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import secrets
 import time
@@ -45,6 +46,7 @@ from flask import (  # noqa: E402
     flash,
     g,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -52,33 +54,55 @@ from flask import (  # noqa: E402
     url_for,
 )
 from werkzeug.security import check_password_hash, generate_password_hash  # noqa: E402
+from werkzeug.wrappers import Response  # noqa: E402
 
 import db  # noqa: E402
+from ratelimit import LIMITER  # noqa: E402
 
 load_dotenv()
 
-# Chế độ dev (mặc định) cho phép chạy nhanh khi mới cài đặt; production (FLASK_DEBUG=0)
-# thì bắt buộc phải có FLASK_SECRET_KEY thật, không dùng khoá mặc định.
-DEBUG_MODE = os.getenv("FLASK_DEBUG", "1") == "1"
-DEV_SECRET_KEY = "doi-secret-key-nay-trong-file-env"  # chỉ dùng khi FLASK_DEBUG=1
+LOGGER = logging.getLogger("webchat")
+
+# --------------------------------------------------------------------------- #
+# Cấu hình
+# --------------------------------------------------------------------------- #
+MIN_SECRET_LEN = 16  # khoá ký cookie ngắn hơn mức này coi như không dùng được
+WEAK_SECRET_PREFIXES = ("doi-",)  # khoá mẫu trong tài liệu: ai cũng biết
+MAX_CONTENT_LENGTH = 256 * 1024  # 256 KB cho một request (form + JSON thoải mái)
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "0") == "1"
+
+
+def _debug_enabled() -> bool:
+    """Chế độ dev chỉ bật khi đặt rõ ``FLASK_DEBUG=1`` (mặc định 0 cho an toàn)."""
+    return os.getenv("FLASK_DEBUG", "0") == "1"
+
+
+DEBUG_MODE = _debug_enabled()
 
 
 def _secret_key() -> str:
     """Khoá ký cookie phiên.
 
-    Raises:
-        RuntimeError: Thiếu ``FLASK_SECRET_KEY`` khi chạy với ``FLASK_DEBUG=0`` —
-            khoá mặc định ai cũng biết nên tuyệt đối không dùng trong production.
+    Thiếu, ngắn hơn :data:`MIN_SECRET_LEN` hoặc bắt đầu bằng ``doi-`` (khoá mẫu ai cũng
+    biết) thì sinh khoá ngẫu nhiên cho tiến trình này và ghi cảnh báo. App vẫn chạy, nhưng
+    mọi phiên đăng nhập cũ mất khi khởi động lại.
     """
-    key = os.getenv("FLASK_SECRET_KEY")
-    if key:
+    key = os.getenv("FLASK_SECRET_KEY") or ""
+    if len(key) >= MIN_SECRET_LEN and not key.startswith(WEAK_SECRET_PREFIXES):
         return key
-    if not DEBUG_MODE:
-        raise RuntimeError(
-            "Thiếu FLASK_SECRET_KEY: hãy đặt một chuỗi ngẫu nhiên trong .env hoặc biến môi trường "
-            "trước khi chạy với FLASK_DEBUG=0 (khoá mặc định không được phép dùng ngoài chế độ dev)."
-        )
-    return DEV_SECRET_KEY
+    if not key:
+        reason = "thiếu"
+    elif len(key) < MIN_SECRET_LEN:
+        reason = f"quá ngắn ({len(key)} ký tự)"
+    else:
+        reason = "là khoá mẫu 'doi-...'"
+    LOGGER.warning(
+        "FLASK_SECRET_KEY %s — cần ít nhất %d ký tự và không bắt đầu bằng 'doi-'. "
+        "Đang dùng khoá ngẫu nhiên cho tiến trình này: mọi phiên đăng nhập sẽ mất khi khởi động lại.",
+        reason,
+        MIN_SECRET_LEN,
+    )
+    return secrets.token_hex(32)
 
 
 app = Flask(__name__)
@@ -86,19 +110,64 @@ app.secret_key = _secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,  # JavaScript không đọc được cookie phiên
     SESSION_COOKIE_SAMESITE="Lax",  # chặn gửi cookie từ site khác
+    SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE,  # bật khi chạy sau HTTPS
+    MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,  # chặn thân request khổng lồ
 )
 
 CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
 RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để thấy tin sửa/thu hồi)
 RECOMMEND_LIMIT = 12  # số gợi ý người học mới
 CHART_DAYS = 7  # khoảng ngày mặc định của dashboard
+CHART_MAX_DAYS = 366  # khoảng ngày tối đa một lần lọc dashboard
 ONLINE_WINDOW = timedelta(minutes=5)  # coi là "đang hoạt động" nếu thấy trong 5 phút
+PIN_LIMIT = 5  # số tin ghim tối đa trong một hội thoại
+SEARCH_PAGE_SIZE = 12  # kết quả mỗi trang của /search
+SEARCH_MAX_PAGE = 1000  # trang xa nhất được phép (kẹp lại, không báo lỗi)
 
-# Giới hạn đăng nhập sai: tối đa LOGIN_MAX_ATTEMPTS lần trong LOGIN_WINDOW_SECONDS,
-# đếm riêng theo từng cặp (email, IP) để không khoá oan người dùng khác.
-LOGIN_MAX_ATTEMPTS = 5
-LOGIN_WINDOW_SECONDS = 600  # 10 phút
-MAX_TRACKED_LOGIN_FAILURES = 1000  # dọn bớt bộ nhớ khi có quá nhiều cặp (email, IP)
+# Giới hạn tần suất (xem ratelimit.py). Tất cả nằm trong RAM của MỘT tiến trình:
+# chạy nhiều worker thì giới hạn thực tế nhân theo số worker — cần Redis nếu muốn chia sẻ.
+LOGIN_ATTEMPTS_PER_KEY = 8  # sai 8 lần / 5 phút cho một cặp (IP, email)
+LOGIN_ATTEMPTS_PER_IP = 40  # sai 40 lần / 5 phút cho một IP (chặn dò email hàng loạt)
+LOGIN_WINDOW_SECONDS = 300
+SIGNUP_LIMIT = 10  # 10 lần đăng ký / giờ / IP
+SIGNUP_WINDOW_SECONDS = 3600
+SEND_LIMIT = 60  # 60 tin / phút / người dùng
+SEND_WINDOW_SECONDS = 60
+WRITE_LIMIT = 120  # sửa / thu hồi / ghim / chặn: 120 lần / phút / người dùng
+WRITE_WINDOW_SECONDS = 60
+INVITE_LIMIT = 30  # 30 lời mời / giờ / người dùng
+INVITE_WINDOW_SECONDS = 3600
+PASSWORD_FAIL_LIMIT = 5  # sai mật khẩu hiện tại 5 lần / 15 phút
+PASSWORD_WINDOW_SECONDS = 900
+SEARCH_LIMIT = 30  # 30 lần tìm / phút / người dùng
+SEARCH_WINDOW_SECONDS = 60
+
+# Hash giả cho email không tồn tại: vẫn băm để thời gian phản hồi không lộ email nào có thật.
+_DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(24))
+
+
+def _admin_emails() -> set[str]:
+    """Tập email được xem dashboard: biến môi trường ``ADMIN_EMAILS``, cách nhau bởi dấu phẩy."""
+    raw = os.getenv("ADMIN_EMAILS", "")
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def _is_admin(user: dict[str, Any] | None = None) -> bool:
+    """True nếu người dùng (mặc định: người đang đăng nhập) có email trong ``ADMIN_EMAILS``.
+
+    Hồ sơ công khai (``db.USER_FIELDS``) cố tình **không** chứa ``email``, nên khi đã cấu
+    hình admin mới tra email qua ``db.get_user_email`` — mặc định ``ADMIN_EMAILS`` rỗng thì
+    không tốn truy vấn nào. Kết quả được nhớ trong ``g`` cho các lần gọi sau của cùng request.
+    """
+    emails = _admin_emails()
+    if not emails:
+        return False
+    user = user if user is not None else getattr(g, "user", None)
+    if not user:
+        return False
+    email = user.get("email") or db.get_user_email(user["id"])
+    return str(email or "").strip().lower() in emails
+
 
 # Ngôn ngữ cho ô chọn hồ sơ; cờ hiển thị bằng emoji nên không cần gọi mạng
 LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -200,6 +269,21 @@ def _csrf_valid() -> bool:
     )
 
 
+def _csp_nonce() -> str:
+    """Nonce CSP của request hiện tại (sinh một lần, dùng cho mọi thẻ script inline).
+
+    Lưu trong ``request.environ`` chứ không phải ``g``: ``g`` thuộc app context, mà app
+    context có thể sống lâu hơn một request (test client, shell) — khi đó nonce của
+    request trước sẽ bị dùng lại.
+    """
+    key = "webchat.csp_nonce"
+    nonce = request.environ.get(key)
+    if not nonce:
+        nonce = secrets.token_urlsafe(16)
+        request.environ[key] = nonce
+    return str(nonce)
+
+
 def _reactions_of(message: dict[str, Any]) -> list[dict[str, Any]]:
     """Cảm xúc của một tin nhắn dưới dạng danh sách (rỗng nếu tin đã bị thu hồi)."""
     if message.get("deleted_at"):
@@ -225,8 +309,10 @@ def _reaction_chips(reactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 app.jinja_env.globals.update(
     csrf_token=_csrf_token,
+    csp_nonce=_csp_nonce,
     flag=_language_flag,
     initials=_initials,
+    is_admin=_is_admin,
     is_online=_is_online,
     languages=LANGUAGE_NAMES,
     reactions_of=_reactions_of,
@@ -240,7 +326,7 @@ app.jinja_env.globals.update(
 # --------------------------------------------------------------------------- #
 @app.before_request
 def _load_current_user() -> Any:
-    """Nạp người dùng đang đăng nhập vào ``g`` và chặn CSRF với mọi POST."""
+    """Nạp người dùng đang đăng nhập vào ``g``, kiểm phiên còn hiệu lực, và chặn CSRF."""
     g.user = None
     if request.endpoint == "static":
         return None
@@ -251,6 +337,9 @@ def _load_current_user() -> Any:
             g.user = db.get_user(user_id)
         except ValueError:  # session cũ/hỏng -> coi như chưa đăng nhập
             g.user = None
+        if g.user is not None and session.get("sv") != g.user["session_version"]:
+            # Phiên cũ: mật khẩu đã đổi ở nơi khác (hoặc DB vừa nâng cấp) -> đăng xuất.
+            g.user = None
         if g.user is None:
             session.clear()
 
@@ -260,6 +349,56 @@ def _load_current_user() -> Any:
             return jsonify({"error": message}), 400
         return render_template("error.html", message=message), 400
     return None
+
+
+@app.after_request
+def _security_headers(response: Response) -> Response:
+    """Gắn header bảo mật cho mọi phản hồi (kể cả trang lỗi và tệp tĩnh).
+
+    CSP chỉ cho phép script từ nguồn của mình hoặc script inline có ``nonce`` khớp
+    (xem ``_csp_nonce``); không có ``unsafe-inline`` cho script nên mọi handler kiểu
+    ``onclick``/``onsubmit`` đều bị chặn — form dùng ``data-confirm`` + app.js.
+    """
+    nonce = _csp_nonce()
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "; ".join(
+            (
+                "default-src 'self'",
+                f"script-src 'self' 'nonce-{nonce}'",
+                "style-src 'self' 'unsafe-inline'",  # theme đổi màu bằng thuộc tính style
+                "img-src 'self' data: https: http:",
+                "object-src 'none'",
+                "base-uri 'self'",
+                "form-action 'self'",
+                "frame-ancestors 'none'",
+            )
+        ),
+    )
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
+    )
+    if g.user is not None:
+        # Trang có dữ liệu riêng: đừng để trình duyệt/proxy lưu lại.
+        response.headers.setdefault("Cache-Control", "no-store")
+    if app.config.get("SESSION_COOKIE_SECURE"):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+@app.errorhandler(413)
+def handle_payload_too_large(error: Any) -> Any:
+    """Thân request vượt :data:`MAX_CONTENT_LENGTH` -> 413 (JSON cho ``/api/*``)."""
+    message = (
+        f"Dữ liệu gửi lên quá lớn (tối đa {MAX_CONTENT_LENGTH // 1024} KB). "
+        "Hãy rút ngắn nội dung rồi thử lại."
+    )
+    if request.path.startswith("/api/"):
+        return jsonify({"error": message}), 413
+    return render_template("error.html", message=message), 413
 
 
 def _login_redirect() -> Any:
@@ -284,17 +423,17 @@ def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def admin_required(view: Callable[..., Any]) -> Callable[..., Any]:
-    """Chỉ tài khoản ``role = 'admin'``.
+    """Chỉ email trong ``ADMIN_EMAILS`` (biến môi trường) được vào dashboard.
 
-    Chưa đăng nhập thì chuyển về /login (như login_required), đã đăng nhập nhưng
-    không phải admin thì trả 403 — trang thống kê không lộ dữ liệu cho người thường.
+    Chưa đăng nhập thì chuyển về /login (như login_required), đã đăng nhập nhưng không
+    nằm trong danh sách thì trả 403 — trang thống kê không lộ dữ liệu cho người thường.
     """
 
     @wraps(view)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if g.user is None:
             return _login_redirect()
-        if g.user.get("role") != "admin":
+        if not _is_admin():
             return render_template(
                 "error.html",
                 message="Chỉ quản trị viên mới xem được trang thống kê cơ sở dữ liệu.",
@@ -312,26 +451,43 @@ def _require_onboarded() -> Any:
 
 
 def _back(default_endpoint: str) -> str:
-    """Quay lại trang trước nếu referrer cùng host (tránh open redirect)."""
+    """Quay lại trang trước nếu referrer cùng host — chỉ lấy path + query đã lọc.
+
+    Trả về URL nội bộ (đi qua :func:`_safe_next`) chứ không trả nguyên referrer, để không
+    bao giờ redirect ra host khác dù header ``Referer`` bị giả mạo.
+    """
     target = request.referrer
     if target:
         parsed = urlparse(target)
-        if not parsed.netloc or parsed.netloc == request.host:
-            return target
+        if parsed.netloc == request.host:
+            candidate = parsed.path or "/"
+            if parsed.query:
+                candidate = f"{candidate}?{parsed.query}"
+            safe = _safe_next(candidate)
+            if safe:
+                return safe
     return url_for(default_endpoint)
+
+
+#: Ký tự điều khiển (\x00-\x1f, \x7f): trình duyệt/proxy có thể cắt chuỗi ở đây.
+_CONTROL_CHARS = frozenset(chr(code) for code in range(0x20)) | {"\x7f"}
+#: Biến thể mã hoá của "\" và "//" — nếu để lọt, Location có thể thành URL ngoài.
+_ENCODED_ESCAPES = ("%5c", "%2f%2f", "%5c%5c", "%00")
 
 
 def _safe_next(target: str) -> str | None:
     """Trả về ``next`` nếu là đường dẫn nội bộ hợp lệ, ngược lại ``None``.
 
-    Chặn open redirect: ``//host`` (protocol-relative), ``/\\host`` (trình duyệt coi
-    ``\\`` như ``/``), biến thể mã hoá ``%5C``, URL có scheme/host, và ký tự điều khiển.
+    Chặn open redirect: phải bắt đầu bằng ``/`` nhưng không phải ``//`` (protocol-relative),
+    không chứa ``\\`` (trình duyệt coi như ``/``), không chứa ký tự điều khiển, không chứa
+    biến thể mã hoá của ``\\``/``//``/NUL, và không có scheme/netloc.
     """
     if not target.startswith("/") or target.startswith("//"):
         return None
-    if "\\" in target or "%5c" in target.lower():
+    lowered = target.lower()
+    if "\\" in target or any(escape in lowered for escape in _ENCODED_ESCAPES):
         return None
-    if any(char in target for char in "\r\n\t"):
+    if any(char in _CONTROL_CHARS for char in target):
         return None
     parsed = urlparse(target)
     if parsed.scheme or parsed.netloc:
@@ -364,6 +520,7 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
         else str(created),
         "edited": row.get("edited_at") is not None,
         "deleted": row.get("deleted_at") is not None,
+        "pinned": row.get("pinned_at") is not None,
         "reply_to": _reply_json(row),
         # Tin bị thu hồi không hiện cảm xúc (db.delete_message cũng đã xoá chúng)
         "reactions": _reactions_of(row),
@@ -400,6 +557,9 @@ def signup_submit():
     if g.user:
         return redirect(url_for("home_page"))
 
+    if (limited := _limited(f"signup:{_client_ip()}", SIGNUP_LIMIT, SIGNUP_WINDOW_SECONDS)):
+        return limited
+
     form = {
         "full_name": (request.form.get("full_name") or "").strip(),
         "email": (request.form.get("email") or "").strip(),
@@ -421,6 +581,7 @@ def signup_submit():
 
     session.clear()
     session["user_id"] = user_id
+    session["sv"] = 0  # tài khoản mới: users.session_version mặc định 0
     flash("Đăng ký thành công. Hãy hoàn thiện hồ sơ của bạn.", "success")
     return redirect(url_for("onboarding_page"))
 
@@ -434,50 +595,46 @@ def login_page():
 
 
 # --------------------------------------------------------------------------- #
-# Giới hạn đăng nhập sai (mặc định 5 lần / 10 phút theo email + IP)
+# Giới hạn tần suất (ratelimit.py — một cơ chế duy nhất cho cả app)
 # --------------------------------------------------------------------------- #
-_login_failures: dict[tuple[str, str], list[float]] = {}
+def _client_ip() -> str:
+    """IP của client.
 
-
-def _now() -> float:
-    """Đồng hồ đơn điệu cho giới hạn đăng nhập (test có thể thay bằng đồng hồ giả)."""
-    return time.monotonic()
-
-
-def _login_attempt_key(email: str) -> tuple[str, str]:
-    """Khoá đếm lỗi đăng nhập: (email chữ thường, IP của client)."""
-    return (email.strip().lower(), request.remote_addr or "")
-
-
-def _login_blocked(key: tuple[str, str]) -> bool:
-    """True nếu cặp (email, IP) này đã sai quá số lần cho phép trong cửa sổ."""
-    now = _now()
-    stamps = [stamp for stamp in _login_failures.get(key, ()) if now - stamp < LOGIN_WINDOW_SECONDS]
-    if stamps:
-        _login_failures[key] = stamps
-    else:
-        _login_failures.pop(key, None)
-    return len(stamps) >= LOGIN_MAX_ATTEMPTS
-
-
-def _record_login_failure(key: tuple[str, str]) -> None:
-    """Ghi nhận một lần đăng nhập sai, giữ bộ đếm không vượt ``MAX_TRACKED_LOGIN_FAILURES``.
-
-    Đổi email liên tục tạo ra vô số cặp (email, IP) còn hạn, nên chỉ dọn mục hết hạn là
-    không đủ: bộ nhớ vẫn phình mãi. Khi chạm trần, bỏ thêm mục có lần sai cũ nhất.
-    Đánh đổi: dưới một đợt dội email lạ, mục cũ nhất có thể bị quên (trần bộ nhớ thắng).
+    Sau reverse proxy, ``remote_addr`` là IP của proxy: bật ``ProxyFix`` (xem README) để
+    lấy IP thật từ ``X-Forwarded-For`` — nếu không, mọi người dùng chung một khoá IP.
     """
-    if len(_login_failures) >= MAX_TRACKED_LOGIN_FAILURES:
-        now = _now()
-        for stale in [
-            other for other, stamps in _login_failures.items()
-            if not stamps or now - stamps[-1] >= LOGIN_WINDOW_SECONDS
-        ]:
-            _login_failures.pop(stale, None)
-        while len(_login_failures) >= MAX_TRACKED_LOGIN_FAILURES:
-            oldest = min(_login_failures, key=lambda other: _login_failures[other][-1])
-            _login_failures.pop(oldest, None)
-    _login_failures.setdefault(key, []).append(_now())
+    return request.remote_addr or ""
+
+
+def _rate_limit_response(retry: int, message: str) -> Any:
+    """429 kèm ``Retry-After``: JSON cho ``/api/*``, trang lỗi cho phần còn lại."""
+    if request.path.startswith("/api/"):
+        response = make_response(jsonify({"error": message}), 429)
+    else:
+        response = make_response(render_template("error.html", message=message), 429)
+    response.headers["Retry-After"] = str(max(1, int(retry)))
+    return response
+
+
+def _too_many_requests(retry: int) -> Any:
+    """Thông báo dùng chung khi vượt giới hạn tần suất."""
+    return _rate_limit_response(
+        retry, "Bạn đã thao tác quá nhiều lần. Hãy thử lại sau ít phút."
+    )
+
+
+def _limited(key: str, limit: int, window: float) -> Any:
+    """Ghi nhận một lần gọi; trả về phản hồi 429 nếu đã vượt giới hạn, ngược lại ``None``."""
+    ok, retry = LIMITER.hit(key, limit, window)
+    if ok:
+        return None
+    return _too_many_requests(retry)
+
+
+def _login_attempt_keys(email: str) -> tuple[str, str]:
+    """Khoá đếm lần đăng nhập sai: theo cặp (IP, email) và theo riêng IP."""
+    ip = _client_ip()
+    return f"login:{ip}:{email.strip().lower()}", f"login-ip:{ip}"
 
 
 def _password_cannot_match(password: str) -> bool:
@@ -501,33 +658,37 @@ def login_submit():
     email = (request.form.get("email") or "").strip()
     password = request.form.get("password") or ""
 
-    key = _login_attempt_key(email)
-    if _login_blocked(key):
-        flash(
-            "Bạn đã đăng nhập sai quá nhiều lần. Hãy thử lại sau ít phút.",
-            "error",
-        )
-        return render_template("login.html", form={"email": email}), 429
+    key_email, key_ip = _login_attempt_keys(email)
+    ok_email, retry_email = LIMITER.allow(key_email, LOGIN_ATTEMPTS_PER_KEY, LOGIN_WINDOW_SECONDS)
+    ok_ip, retry_ip = LIMITER.allow(key_ip, LOGIN_ATTEMPTS_PER_IP, LOGIN_WINDOW_SECONDS)
+    if not (ok_email and ok_ip):
+        # Đang bị chặn thì mật khẩu đúng cũng không qua được (chặn dò mật khẩu).
+        return _too_many_requests(max(retry_email, retry_ip))
 
     try:
         user = db.get_user_by_email(email) if email else None
     except ValueError:
         user = None
 
-    # Mật khẩu chứa NUL hoặc dài quá giới hạn thì chắc chắn sai: trả 401 y như sai mật khẩu,
-    # không băm và không nói lý do cho người dùng.
-    if (
-        _password_cannot_match(password)
-        or user is None
-        or not check_password_hash(user["password_hash"], password)
-    ):
-        _record_login_failure(key)
+    if _password_cannot_match(password):
+        # Mật khẩu chắc chắn sai: không băm (chuỗi khổng lồ/NUL) — vẫn tính là một lần sai.
+        LIMITER.record(key_email, LOGIN_WINDOW_SECONDS)
+        LIMITER.record(key_ip, LOGIN_WINDOW_SECONDS)
         flash("Email hoặc mật khẩu không đúng.", "error")
         return render_template("login.html", form={"email": email}), 401
 
-    _login_failures.pop(key, None)  # đăng nhập đúng -> xoá bộ đếm của cặp này
+    # Email không tồn tại thì vẫn băm một hash giả: thời gian phản hồi không lộ email nào có thật.
+    matched = check_password_hash(user["password_hash"] if user else _DUMMY_HASH, password)
+    if user is None or not matched:
+        LIMITER.record(key_email, LOGIN_WINDOW_SECONDS)
+        LIMITER.record(key_ip, LOGIN_WINDOW_SECONDS)
+        flash("Email hoặc mật khẩu không đúng.", "error")
+        return render_template("login.html", form={"email": email}), 401
+
+    LIMITER.clear(key_email)  # đăng nhập đúng -> xoá bộ đếm của cặp (IP, email) này
     session.clear()
     session["user_id"] = user["id"]
+    session["sv"] = int(user["session_version"])
     db.touch_last_seen(user["id"])
     flash(f"Xin chào {user['full_name']}!", "success")
 
@@ -664,6 +825,45 @@ def friends_page():
     return render_template("friends.html", friends=db.get_friends(g.user["id"]))
 
 
+@app.get("/search")
+@login_required
+def search_page():
+    """Tìm người dùng theo tên hoặc nơi ở (không tìm theo email), 12 kết quả mỗi trang."""
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"search:{g.user['id']}", SEARCH_LIMIT, SEARCH_WINDOW_SECONDS)):
+        return limited
+
+    query = (request.args.get("q") or "").strip()
+    try:
+        page = _int_param("page", default=1)
+    except ValueError:
+        page = 1
+    page = max(1, min(SEARCH_MAX_PAGE, page or 1))
+
+    users: list[dict[str, Any]] = []
+    has_more = False
+    error = None
+    if query:
+        try:
+            result = db.search_users(g.user["id"], query, page, per_page=SEARCH_PAGE_SIZE)
+        except ValueError as e:
+            error = str(e)
+        else:
+            users = result["users"]
+            has_more = bool(result["has_more"])
+            page = int(result["page"])
+
+    return render_template(
+        "search.html",
+        query=query,
+        users=users,
+        has_more=has_more,
+        page=page,
+        error=error,
+    )
+
+
 @app.get("/notifications")
 @login_required
 def notifications_page():
@@ -687,6 +887,8 @@ def send_friend_request(user_id: int):
     """Gửi lời mời kết bạn cho một người dùng."""
     if (resp := _require_onboarded()):
         return resp
+    if (limited := _limited(f"invite:{g.user['id']}", INVITE_LIMIT, INVITE_WINDOW_SECONDS)):
+        return limited
     try:
         db.send_friend_request(g.user["id"], user_id)
     except ValueError as e:
@@ -729,6 +931,52 @@ def remove_friend(peer_id: int):
     return redirect(_back("friends_page"))
 
 
+@app.post("/users/<int:user_id>/block")
+@login_required
+def block_user(user_id: int):
+    """Chặn một người: huỷ kết bạn, ẩn khỏi gợi ý/tìm kiếm và hộp thư của MÌNH.
+
+    Người bị chặn không biết mình bị chặn (lời mời kết bạn trả cùng một thông báo chung).
+    """
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        blocked = db.block_user(g.user["id"], user_id)
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
+    return redirect(_back("friends_page"))
+
+
+@app.post("/users/<int:user_id>/unblock")
+@login_required
+def unblock_user(user_id: int):
+    """Bỏ chặn một người (không tự kết bạn lại)."""
+    if (resp := _require_onboarded()):
+        return resp
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        removed = db.unblock_user(g.user["id"], user_id)
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash("Đã bỏ chặn." if removed else "Người này không nằm trong danh sách chặn.", "success")
+    return redirect(_back("blocked_page"))
+
+
+@app.get("/blocked")
+@login_required
+def blocked_page():
+    """Danh sách người mình đã chặn, kèm nút bỏ chặn."""
+    if (resp := _require_onboarded()):
+        return resp
+    return render_template("blocked.html", users=db.get_blocked_users(g.user["id"]))
+
+
 @app.get("/password")
 @login_required
 def password_page():
@@ -739,10 +987,19 @@ def password_page():
 @app.post("/password")
 @login_required
 def password_submit():
-    """Kiểm tra mật khẩu hiện tại rồi lưu hash mật khẩu mới."""
+    """Kiểm tra mật khẩu hiện tại rồi lưu hash mật khẩu mới.
+
+    Đổi thành công thì tăng ``users.session_version``: mọi phiên khác bị đăng xuất, còn
+    phiên đang đổi nhận version mới (nếu không chính nó cũng bị văng ra).
+    """
     current = request.form.get("current_password") or ""
     new = request.form.get("new_password") or ""
     confirm = request.form.get("confirm_password") or ""
+
+    key = f"password:{g.user['id']}"
+    ok, retry = LIMITER.allow(key, PASSWORD_FAIL_LIMIT, PASSWORD_WINDOW_SECONDS)
+    if not ok:
+        return _too_many_requests(retry)
 
     stored = db.get_password_hash(g.user["id"])
     try:
@@ -758,10 +1015,13 @@ def password_submit():
             raise ValueError(f"Mật khẩu mới tối đa {db.PASSWORD_MAX_LEN} ký tự.")
         if check_password_hash(stored, new):
             raise ValueError("Mật khẩu mới phải khác mật khẩu hiện tại.")
-        db.update_password(g.user["id"], generate_password_hash(new))
+        new_version = db.update_password(g.user["id"], generate_password_hash(new))
     except ValueError as e:
+        LIMITER.record(key, PASSWORD_WINDOW_SECONDS)  # chỉ đếm lần sai
         return render_template("password.html", error=str(e)), 400
 
+    LIMITER.clear(key)
+    session["sv"] = int(new_version)
     flash("Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập sau.", "success")
     return redirect(url_for("password_page"))
 
@@ -884,6 +1144,7 @@ def chat_page(peer_id: int):
         has_more=has_more,
         search=search,
         total=db.count_messages(g.user["id"], peer_id),
+        pinned=db.get_pinned(g.user["id"], peer_id),
         peer_last_read=db.get_peer_last_read(g.user["id"], peer_id),
         peer_typing=db.is_typing(peer_id, g.user["id"]),
         peer_online=_is_online(peer),
@@ -905,7 +1166,7 @@ def api_messages(peer_id: int):
         context = db.get_chat_context(g.user["id"], peer_id)
         if context is None:
             return _forbidden()
-        messages, recent = db.fetch_poll_batch(
+        messages, recent, pinned = db.fetch_poll_batch(
             g.user["id"],
             peer_id,
             after_id=_int_param("after"),
@@ -922,6 +1183,7 @@ def api_messages(peer_id: int):
         {
             "messages": [_message_json(row) for row in messages],
             "recent": [_message_json(row) for row in recent],
+            "pinned": [_message_json(row) for row in pinned],
             "peer_typing": bool(context["peer_typing"]),
             "peer_online": _is_online(context),
             "peer_last_read_id": int(context["peer_last_read_id"]),
@@ -936,6 +1198,8 @@ def api_send_message(peer_id: int):
     """JSON gửi một tin nhắn (có thể kèm ``reply_to`` là id tin được trả lời)."""
     if _require_friend(peer_id) is None:
         return _forbidden()
+    if (limited := _limited(f"send:{g.user['id']}", SEND_LIMIT, SEND_WINDOW_SECONDS)):
+        return limited
 
     payload = _json_object()
     try:
@@ -956,12 +1220,14 @@ def api_edit_message(peer_id: int, message_id: int):
     """JSON sửa nội dung tin nhắn của chính mình."""
     if _require_friend(peer_id) is None:
         return _forbidden()
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
 
     payload = _json_object()
     try:
         body = _text_field(payload, "body")
-        updated = db.edit_message(g.user["id"], message_id, body)
-    except ValueError as e:
+        updated = db.edit_message(g.user["id"], peer_id, message_id, body)
+    except (TypeError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
     if not updated:
         return jsonify({"error": "Không tìm thấy tin nhắn của bạn để sửa."}), 404
@@ -975,11 +1241,54 @@ def api_delete_message(peer_id: int, message_id: int):
     """JSON thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
     if _require_friend(peer_id) is None:
         return _forbidden()
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
 
-    if not db.delete_message(g.user["id"], message_id):
+    if not db.delete_message(g.user["id"], peer_id, message_id):
         return jsonify({"error": "Không tìm thấy tin nhắn của bạn để thu hồi."}), 404
 
-    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+    return jsonify(
+        {
+            "status": "success",
+            "message": _message_json(db.get_message(message_id)),
+            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
+        }
+    )
+
+
+def _set_pin(peer_id: int, message_id: int, pinned: bool) -> Any:
+    """Ghim/bỏ ghim một tin và trả về JSON tin nhắn + danh sách ghim của hội thoại."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+        return limited
+    try:
+        changed = db.set_pinned(g.user["id"], peer_id, message_id, pinned)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if not changed:
+        return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
+    return jsonify(
+        {
+            "status": "success",
+            "message": _message_json(db.get_message(message_id)),
+            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
+        }
+    )
+
+
+@app.post("/api/messages/<int:peer_id>/<int:message_id>/pin")
+@login_required
+def api_pin_message(peer_id: int, message_id: int):
+    """JSON ghim một tin trong hội thoại (tối đa :data:`PIN_LIMIT` tin mỗi hội thoại)."""
+    return _set_pin(peer_id, message_id, True)
+
+
+@app.delete("/api/messages/<int:peer_id>/<int:message_id>/pin")
+@login_required
+def api_unpin_message(peer_id: int, message_id: int):
+    """JSON bỏ ghim một tin trong hội thoại (bỏ tin chưa ghim vẫn là 200)."""
+    return _set_pin(peer_id, message_id, False)
 
 
 @app.put("/api/messages/<int:peer_id>/<int:message_id>/reaction")
@@ -1107,10 +1416,11 @@ def _top_senders_chart(df: pd.DataFrame, top: int = 5) -> str:
 @app.get("/dashboard")
 @admin_required
 def dashboard():
-    """Bảng điều khiển quản trị CSDL: thẻ số liệu, biểu đồ, kích thước bảng.
+    """Bảng điều khiển CSDL: thẻ số liệu, biểu đồ, kích thước bảng, tin gần đây đã che nội dung.
 
-    Chỉ tài khoản ``role = 'admin'`` vào được, và trang KHÔNG bao giờ hiển thị
-    nội dung tin nhắn (``body`` không được đọc lên khỏi MySQL, chỉ có số liệu tổng hợp).
+    Chỉ email trong ``ADMIN_EMAILS`` vào được. Trang **không** hiển thị nội dung tin nhắn:
+    chỉ độ dài, dạng “[nội dung riêng tư · N ký tự]” (``body`` không được SELECT khỏi MySQL).
+    Khoảng lọc tối đa :data:`CHART_MAX_DAYS` ngày để một request không phải kéo cả bảng.
     """
     today = date.today()
     default_start = today - timedelta(days=CHART_DAYS - 1)
@@ -1118,6 +1428,12 @@ def dashboard():
     end = request.args.get("end_date") or today.isoformat()
 
     try:
+        start_day = date.fromisoformat(start)
+        end_day = date.fromisoformat(end)
+        if end_day < start_day:
+            raise ValueError("ngày kết thúc trước ngày bắt đầu")
+        if (end_day - start_day).days + 1 > CHART_MAX_DAYS:
+            raise ValueError(f"khoảng ngày tối đa {CHART_MAX_DAYS} ngày")
         df = db.fetch_messages_between(start, end, with_body=False)
         date_error = None
     except ValueError as e:
@@ -1137,11 +1453,26 @@ def dashboard():
         for name, count in df.groupby("sender_name").size().sort_values(ascending=False).items()
     ] if total else []
 
+    # 10 tin gần nhất: chỉ người gửi, thời điểm và ĐỘ DÀI nội dung (nội dung bị thay bằng
+    # chuỗi che); body không hề được đọc lên khỏi MySQL.
+    recent: list[dict[str, Any]] = []
+    if total and "body_len" in df.columns:
+        latest = df.sort_values("created_at", ascending=False).head(10)
+        recent = [
+            {
+                "sender_name": row.sender_name,
+                "created_at": row.created_at,
+                "body_len": int(row.body_len or 0),
+            }
+            for row in latest.itertuples()
+        ]
+
     return render_template(
         "dashboard.html",
         summary=_summary(df, db.fetch_overview()),
         charts=charts,
         rows=rows,
+        recent=recent,
         tables=db.fetch_table_sizes(),
         start=start,
         end=end,

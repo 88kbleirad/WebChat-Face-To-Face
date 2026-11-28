@@ -24,7 +24,7 @@ def test_fetch_overview_counts_entities():
     for i in range(3):
         db.send_message(an["id"], binh["id"], f"tin {i}")
     recalled = db.send_message(an["id"], binh["id"], "tin sắp thu hồi")
-    db.delete_message(an["id"], recalled)
+    db.delete_message(an["id"], binh["id"], recalled)
 
     overview = db.fetch_overview()
     assert overview["total_users"] == 3
@@ -89,6 +89,7 @@ def test_fetch_table_sizes_lists_every_table():
         "message_reactions",
         "chat_states",
         "typing_state",
+        "user_blocks",
     }
     for row in rows.values():
         assert row["total_kb"] >= 0
