@@ -16,19 +16,29 @@ renders database statistics with pandas + matplotlib.
 | Inbox | `/inbox` — one row per conversation: last message, time, unread count, online dot; navbar badge polls every 10 s |
 | Chat | One-to-one chat stored in `messages`: reply with quote, edit, recall (soft delete, body wiped), load older messages, search inside the conversation, “Đã xem” marker, “đang nhập…” indicator, online heartbeat |
 | Themes | 6 colour themes in the navbar, kept in `localStorage`, applied before first paint |
-| Dashboard | User/message/invitation counters, messages per day, top senders, table sizes from `information_schema` (server-side matplotlib → base64 PNG) |
+| Dashboard | **Admin only** (`users.role = 'admin'`): counters, messages per day, top senders, table sizes from `information_schema` (server-side matplotlib → base64 PNG). Never shows message content (`body` is not even selected from MySQL) |
+| Security | Login `next` must be an internal path (open redirect blocked), 5 failed logins per email + IP in 10 min → `429`, production refuses to start without `FLASK_SECRET_KEY` |
 
 ## Run
 
 ```bash
 pip install -r requirements.txt
 # start MySQL (XAMPP) → import schema.sql (phpMyAdmin → Import) → creates webchat_db
+# database created with an older schema.sql? run the migrations instead of dropping it:
+#   mysql -u root webchat_db < migrations/001_add_users_role.sql
 cp .env.example .env        # Windows: copy .env.example .env
 python app.py               # http://127.0.0.1:5000
 ```
 
 Register the first account in the browser; the second account shows up under “Kết nối người học mới”.
-`schema.sql` is written for a fresh database — if an old `webchat_db` exists, drop it before importing.
+`schema.sql` is written for a fresh database — if an old `webchat_db` exists, run the migrations in
+`migrations/` or drop it before importing.
+
+To open `/dashboard`, make your account an admin once:
+
+```sql
+UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
+```
 
 ## Layout
 
@@ -38,13 +48,14 @@ Register the first account in the browser; the second account shows up under “
 | `db.py` | MySQL layer: users, friend requests, messages, read state, typing, statistics |
 | `schema.sql` | Creates database `webchat_db` + 5 tables |
 | `templates/`, `static/` | Jinja2 pages, stylesheet with themes, small vanilla JS |
+| `migrations/` | Incremental SQL for databases created with an earlier `schema.sql` |
 | `test_db.py` | Manual smoke script (creates 2 users, a friendship, a reply, read state, typing) |
 
 ## Endpoints
 
 | Method | Path | Description |
 |---|---|---|
-| GET/POST | `/signup`, `/login` | Create account / start session |
+| GET/POST | `/signup`, `/login` | Create account / start session (`?next=` must be an internal path) |
 | POST | `/logout` | End session |
 | GET/POST | `/onboarding`, `/profile`, `/password` | Profile setup, profile edit, password change |
 | GET | `/`, `/friends`, `/inbox`, `/notifications` | Home, friends, conversations, invitations |
@@ -59,15 +70,17 @@ Register the first account in the browser; the second account shows up under “
 | POST | `/api/typing/<peer_id>` | “typing…” signal |
 | POST | `/api/presence` | Presence heartbeat |
 | GET | `/api/notifications/count` | `{pending, unread}` for the navbar badges |
-| GET | `/dashboard` | Database statistics, filtered by `start_date`, `end_date` |
+| GET | `/dashboard` | Admin-only (`role = 'admin'`) database statistics, filtered by `start_date`, `end_date`; aggregate figures only |
 
 Error codes: `400` invalid input or missing CSRF token, `302` to `/login` when anonymous,
-`401` wrong credentials / API without session, `403` chat with a non-friend, `404` editing a
-message that is not yours, `503` MySQL unreachable (HTML page or JSON for `/api/*`).
+`401` wrong credentials / API without session, `403` chat with a non-friend or `/dashboard` as a
+normal user, `404` editing a message that is not yours, `429` too many failed logins
+(5 per email + IP per 10 minutes), `503` MySQL unreachable (HTML page or JSON for `/api/*`).
 
 ## Database
 
-- `users` — account (`email` unique, `password_hash`), profile, `is_onboarded`, `last_seen_at`.
+- `users` — account (`email` unique, `password_hash`, `role` ENUM(`user`/`admin`)), profile,
+  `is_onboarded`, `last_seen_at` (written at most once every 30 seconds).
 - `friend_requests` — one row per pair (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, both ids are foreign keys.
 - `messages` — `user_a_id < user_b_id` (CHECK) so a pair always shares one conversation,
   `reply_to_id` self foreign key, `edited_at`, `deleted_at` (soft delete).
@@ -76,6 +89,10 @@ message that is not yours, `503` MySQL unreachable (HTML page or JSON for `/api/
 
 Indexes cover the conversation pair (`user_a_id, user_b_id, id`), date filters
 (`created_at`), senders, reply targets and unread lookups.
+
+Connections come from a small pool (`db.POOL_SIZE`, reset on lease return); a full poll of
+`/api/messages` issues at most 3 statements (session user + merged chat context
++ merged messages/recent), and presence is written only when `last_seen_at` is older than 30 s.
 
 ## Database tests
 
@@ -87,6 +104,11 @@ pytest -q
 Tests build the test database from `schema.sql`, `TRUNCATE` between tests, and refuse to run
 when `DB_NAME=webchat_db`. They cover the schema (columns, indexes, foreign keys, utf8mb4),
 the data layer (users, friendships, messages, read state, typing, statistics), connection and
-resource handling, SQL-injection attempts, index usage at 10 000 rows, and the browser flows
+resource handling, SQL-injection attempts, index usage at 10 000 rows, the browser flows
 through Flask's test client: signup → onboarding → invitations → chat (reply, edit, recall,
-search, pagination) → inbox badges → unfriend → password change.
+search, pagination) → inbox badges → unfriend → password change — plus the security and
+performance rules added later: admin-only dashboard without message content
+(`tests/test_dashboard_admin.py`), open-redirect blocking (`tests/test_login_redirect.py`),
+the `FLASK_SECRET_KEY` startup rule (`tests/test_app_config.py`), login rate limiting
+(`tests/test_login_rate_limit.py`), the connection pool (`tests/test_db_pool.py`) and the
+query budget of one poll (`tests/test_poll_queries.py`).
