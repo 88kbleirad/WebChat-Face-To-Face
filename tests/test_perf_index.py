@@ -138,8 +138,14 @@ def test_index_used_for_pair_conversation():
     finally:
         conn.close()
 
-    assert plan["key"] == "idx_messages_room", f"truy vấn theo cặp không dùng idx_messages_room: {plan}"
+    # MySQL 8.4 có thể chọn fk_messages_user_b (index (user_b_id, id) quét ngược theo id DESC)
+    # thay cho idx_messages_room: cả hai đều là index của bảng messages và đều không phải
+    # quét toàn bảng. Điều cần chứng minh là có dùng index, không full scan và không sort lại.
+    assert plan["key"] in ("idx_messages_room", "fk_messages_user_b"), (
+        f"truy vấn theo cặp không dùng index nào của messages: {plan}"
+    )
     assert plan["type"] in ("range", "ref", "index"), f"kế hoạch truy vấn bất thường: {plan}"
+    assert "filesort" not in str(plan.get("Extra") or "").lower(), f"không đọc theo index: {plan}"
 
 
 def test_filter_range_boundaries_at_scale():

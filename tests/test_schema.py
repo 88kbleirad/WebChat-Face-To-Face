@@ -138,7 +138,8 @@ def test_chat_states_columns_types():
         conn.close()
 
     assert set(cols) == {"user_id", "peer_id", "last_read_message_id", "updated_at"}
-    assert cols["last_read_message_id"]["type"] == "int(11)"
+    # MySQL 8.0.19+ bỏ display width của INT ('int'); MySQL 5.7/MariaDB trả 'int(11)'
+    assert cols["last_read_message_id"]["type"] in ("int", "int(11)")
     assert cols["last_read_message_id"]["default"] == "0"
 
 
