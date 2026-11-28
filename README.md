@@ -47,7 +47,7 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 |---|---|
 | `app.py` | Flask routes: auth, profile, friends, inbox, chat + JSON API, dashboard, error handling |
 | `db.py` | MySQL layer: users, friend requests, messages, read state, typing, statistics |
-| `schema.sql` | Creates database `webchat_db` + 5 tables |
+| `schema.sql` | Creates database `webchat_db` + 6 tables |
 | `templates/`, `static/` | Jinja2 pages, stylesheet with themes, small vanilla JS |
 | `migrations/` | Incremental SQL for databases created with an earlier `schema.sql` |
 | `test_db.py` | Manual smoke script (creates 2 users, a friendship, a reply, read state, typing) |
@@ -74,7 +74,15 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 | GET | `/api/notifications/count` | `{pending, unread}` for the navbar badges |
 | GET | `/dashboard` | Admin-only (`role = 'admin'`) database statistics, filtered by `start_date`, `end_date`; aggregate figures only |
 
-Error codes: `400` invalid input or missing CSRF token, `302` to `/login` when anonymous,
+JSON bodies: every route that takes a body (send, edit, reaction) reads it with
+`app._json_object()`, which accepts **only a JSON object** and treats anything else — `[1, 2]`,
+`"abc"`, `123`, `true`, a missing or malformed body — as empty, so the route answers with its usual
+`400` and nothing is written. Do not use `request.get_json(silent=True) or {}` instead:
+`get_json` returns the raw value for valid non-object JSON (it only maps missing/broken JSON to
+`None`), so `payload.get(...)` raises `AttributeError` → `500`.
+
+Error codes: `400` invalid input (including a JSON body that is not an object) or missing CSRF token,
+`302` to `/login` when anonymous,
 `401` wrong credentials / API without session, `403` chat with a non-friend or `/dashboard` as a
 normal user, `404` editing a message that is not yours (also for a reaction on a message outside the
 conversation), `429` too many failed logins
@@ -117,4 +125,7 @@ performance rules added later: admin-only dashboard without message content
 (`tests/test_dashboard_admin.py`), open-redirect blocking (`tests/test_login_redirect.py`),
 the `FLASK_SECRET_KEY` startup rule (`tests/test_app_config.py`), login rate limiting
 (`tests/test_login_rate_limit.py`), the connection pool (`tests/test_db_pool.py`) and the
-query budget of one poll (`tests/test_poll_queries.py`).
+query budget of one poll (`tests/test_poll_queries.py`). Reactions have their own suite
+(`tests/test_reactions.py`: one emoji per person per message, recalled messages, other conversations,
+emoji outside the allowlist), and `tests/test_webapp.py` checks that a JSON body which is not an
+object gives `400` — never `500` — on send, edit and reaction.
