@@ -14,7 +14,8 @@ renders database statistics with pandas + matplotlib.
 | Profile | Onboarding (full name, native/learning language, location, bio, avatar URL), editable at `/profile` |
 | Friends | Recommend learners (language match first, pending invitations first), send / accept / reject invitations, friend list with unread counters, unfriend |
 | Inbox | `/inbox` — one row per conversation: last message, time, unread count, online dot; navbar badge polls every 10 s |
-| Chat | One-to-one chat stored in `messages`: reply with quote, edit, recall (soft delete, body wiped), load older messages, search inside the conversation, “Đã xem” marker, “đang nhập…” indicator, online heartbeat |
+| Chat | One-to-one chat stored in `messages`: reply with quote, edit, recall (soft delete, body wiped), load older messages, search inside the conversation, “Đã xem” marker, “đang nhập...” indicator, online heartbeat |
+| Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
 | Themes | 6 colour themes in the navbar, kept in `localStorage`, applied before first paint |
 | Dashboard | **Admin only** (`users.role = 'admin'`): counters, messages per day, top senders, table sizes from `information_schema` (server-side matplotlib → base64 PNG). Never shows message content (`body` is not even selected from MySQL) |
 | Security | Login `next` must be an internal path (open redirect blocked), 5 failed logins per email + IP in 10 min → `429`, production refuses to start without `FLASK_SECRET_KEY` |
@@ -66,6 +67,7 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 | GET | `/api/messages/<peer_id>` | Poll: new messages, 20 recent (edited/recalled state), typing, online, peer read pointer |
 | POST | `/api/messages/<peer_id>` | Send a message (`body`, optional `reply_to`) |
 | PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Edit / recall an own message |
+| PUT/DELETE | `/api/messages/<peer_id>/<message_id>/reaction` | Set/change (`{"emoji": "👍"}`) or remove your reaction to a message; returns the message JSON with its `reactions` |
 | POST | `/api/messages/<peer_id>/read` | Mark the conversation read |
 | POST | `/api/typing/<peer_id>` | “typing…” signal |
 | POST | `/api/presence` | Presence heartbeat |
@@ -74,7 +76,8 @@ UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 
 Error codes: `400` invalid input or missing CSRF token, `302` to `/login` when anonymous,
 `401` wrong credentials / API without session, `403` chat with a non-friend or `/dashboard` as a
-normal user, `404` editing a message that is not yours, `429` too many failed logins
+normal user, `404` editing a message that is not yours (also for a reaction on a message outside the
+conversation), `429` too many failed logins
 (5 per email + IP per 10 minutes), `503` MySQL unreachable (HTML page or JSON for `/api/*`).
 
 ## Database
@@ -85,6 +88,9 @@ normal user, `404` editing a message that is not yours, `429` too many failed lo
 - `messages` — `user_a_id < user_b_id` (CHECK) so a pair always shares one conversation,
   `reply_to_id` self foreign key, `edited_at`, `deleted_at` (soft delete).
 - `chat_states` — per user and peer: `last_read_message_id` (unread counters, “Đã xem”).
+- `message_reactions` — one row per person and message (`PRIMARY KEY (message_id, user_id)`), so the
+  database itself blocks duplicates when someone changes their emoji; `emoji` is limited to
+  `db.VALID_REACTIONS` and only the two people in the conversation may react. Recall deletes the rows.
 - `typing_state` — one row per user with `typing_at`; considered expired after a few seconds.
 
 Indexes cover the conversation pair (`user_a_id, user_b_id, id`), date filters
