@@ -1,4 +1,4 @@
-"""Test tài nguyên: không rò connection, connection đóng khi có exception."""
+"""Test tài nguyên: không rò connection, connection được trả về pool khi có exception."""
 
 import pytest
 from conftest import TEST_DB, _admin_connect, count_rows, make_user
@@ -18,6 +18,13 @@ def _threads_connected() -> int:
         conn.close()
 
 
+def _assert_pool_healthy() -> None:
+    """Một connection mới vẫn dùng được sau khi pool nhận lại connection lỗi."""
+    with db.connection_scope() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1")
+        assert cur.fetchone()[0] == 1
+
+
 def test_200_calls_do_not_leak_connections():
     an = make_user("an@example.com", "An")
     binh = make_user("binh@example.com", "Bình")
@@ -28,26 +35,27 @@ def test_200_calls_do_not_leak_connections():
         db.fetch_messages(an["id"], binh["id"], limit=5)
     after = _threads_connected()
 
-    # mỗi lần gọi mở rồi đóng 1 connection -> số connection không được tăng
+    # connection được trả về pool và dùng lại -> số connection không được tăng
     assert after - before <= 1, f"rò connection: {before} -> {after}"
     assert count_rows("messages") == 200
 
 
-def test_connection_closed_when_python_exception():
-    holder = {}
+def test_connection_returned_to_pool_when_python_exception():
     with pytest.raises(RuntimeError, match="boom"), db.connection_scope() as conn:
-        holder["conn"] = conn
         raise RuntimeError("boom")
-    assert holder["conn"].is_connected() is False
+
+    # pool: close() trả connection về pool (không đóng socket) -> wrapper không còn giữ cnx
+    assert conn._cnx is None
+    _assert_pool_healthy()
 
 
-def test_connection_closed_when_sql_exception():
-    holder = {}
+def test_connection_returned_to_pool_when_sql_exception():
     with pytest.raises(MySQLError), db.connection_scope() as conn:
-        holder["conn"] = conn
         with conn.cursor() as cur:
             cur.execute("SELECT * FROM bang_khong_ton_tai")
-    assert holder["conn"].is_connected() is False
+
+    assert conn._cnx is None
+    _assert_pool_healthy()
 
 
 def test_sql_error_does_not_leak_connection_or_rows():

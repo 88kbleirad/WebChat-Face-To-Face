@@ -8,19 +8,23 @@ Chịu trách nhiệm kết nối MySQL và ghi/đọc dữ liệu của ứng d
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time as time_of_day, timedelta
 from typing import Any, cast
 
 import mysql.connector
 import pandas as pd
 from dotenv import load_dotenv
-from mysql.connector import Error
+from mysql.connector import Error, pooling
 from mysql.connector.abstracts import MySQLConnectionAbstract
+from mysql.connector.errors import PoolError
 
 load_dotenv()
 
@@ -87,6 +91,41 @@ class DatabaseConnectionError(Exception):
         self.message = message
 
 
+# Pool giữ lại các connection giữa request để mỗi request không phải mở connection mới.
+POOL_SIZE = 5  # số connection tối đa trong pool
+POOL_WAIT_ATTEMPTS = 100  # ~2 giây chờ khi pool tạm hết connection
+POOL_WAIT_SECONDS = 0.02
+
+_pools: dict[tuple[Any, ...], pooling.MySQLConnectionPool] = {}
+_pools_lock = threading.Lock()
+
+
+def _pool_key(config: dict[str, Any]) -> tuple[Any, ...]:
+    """Khoá nhận diện pool: đổi bất kỳ tham số kết nối nào là đổi pool."""
+    return (
+        config["host"],
+        config["port"],
+        config["user"],
+        config["password"],
+        config["database"],
+    )
+
+
+def _get_pool(config: dict[str, Any]) -> pooling.MySQLConnectionPool:
+    """Trả về pool của cấu hình hiện tại (tạo mới nếu chưa có hoặc cấu hình đã đổi)."""
+    key = _pool_key(config)
+    with _pools_lock:
+        pool = _pools.get(key)
+        if pool is None:
+            pool = pooling.MySQLConnectionPool(
+                pool_name="webchat_" + hashlib.sha1(repr(key).encode("utf-8")).hexdigest()[:16],
+                pool_size=POOL_SIZE,
+                **config,
+            )
+            _pools[key] = pool
+        return pool
+
+
 def _db_config() -> dict[str, Any]:
     """Đọc cấu hình từ biến môi trường/.env, gộp với giá trị mặc định."""
     config = DB_CONFIG_DEFAULTS.copy()
@@ -121,17 +160,34 @@ def _friendly_message(error: Error, config: dict[str, Any]) -> str:
 
 
 def get_connection() -> MySQLConnectionAbstract:
-    """Trả về connection MySQL.
+    """Trả về connection MySQL lấy từ pool dùng chung (tạo pool ở lần đầu).
+
+    Pool nhỏ (``POOL_SIZE``) giữ lại connection giữa các request thay vì mở/đóng
+    một connection mới mỗi lần gọi. Khi pool tạm hết connection, hàm chờ ngắn
+    (``POOL_WAIT_ATTEMPTS`` x ``POOL_WAIT_SECONDS``) rồi mới báo lỗi.
 
     Raises:
-        DatabaseConnectionError: Nếu MySQL chưa bật hoặc không kết nối được.
+        DatabaseConnectionError: Nếu MySQL chưa bật, sai cấu hình, hoặc pool đang bận.
     """
     config = _db_config()
     try:
-        connection = mysql.connector.connect(**config)
-        return cast(MySQLConnectionAbstract, connection)
+        pool = _get_pool(config)
     except Error as e:
         raise DatabaseConnectionError(_friendly_message(e, config)) from e
+
+    for attempt in range(POOL_WAIT_ATTEMPTS):
+        try:
+            return cast(MySQLConnectionAbstract, pool.get_connection())
+        except PoolError:
+            if attempt + 1 >= POOL_WAIT_ATTEMPTS:
+                break
+            time.sleep(POOL_WAIT_SECONDS)
+        except Error as e:
+            raise DatabaseConnectionError(_friendly_message(e, config)) from e
+
+    raise DatabaseConnectionError(
+        f"Không lấy được kết nối MySQL: pool đang bận (tối đa {POOL_SIZE} kết nối). Hãy thử lại."
+    )
 
 
 @contextmanager
@@ -1001,7 +1057,7 @@ def _day_start(value: str | date | datetime) -> datetime:
     if isinstance(value, datetime):
         return value.replace(hour=0, minute=0, second=0, microsecond=0)
     if isinstance(value, date):
-        return datetime.combine(value, time.min)
+        return datetime.combine(value, time_of_day.min)
     try:
         return datetime.strptime(str(value).strip(), "%Y-%m-%d")
     except ValueError as e:
