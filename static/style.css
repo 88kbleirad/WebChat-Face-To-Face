@@ -531,6 +531,16 @@ th { color: var(--muted); font-weight: 600; }
 .msg.seen .seen-mark { }
 .edited-mark, .seen-mark { font-size: 11px; opacity: .8; }
 
+/* Cảm xúc cho tin nhắn: chip luôn hiện, bảng chọn emoji chỉ mở khi bấm "Cảm xúc" */
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.reactions:not(:empty) { margin-top: 4px; }
+.reaction-chip { font-size: 12px; line-height: 1.7; padding: 0 7px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--fg); cursor: pointer; }
+.reaction-chip.mine { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.reaction-picker { display: flex; gap: 2px; }
+.reaction-picker button { font-size: 15px; padding: 0 5px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; }
+
 .compose-banner {
   display: flex;
   align-items: center;

@@ -40,15 +40,18 @@
   </article>
 {% endmacro %}
 
-{# Bong bóng tin nhắn: giao diện JS trong chat.html cũng dựng đúng cấu trúc này #}
+{# Bong bóng tin nhắn: giao diện JS trong chat.html cũng dựng đúng cấu trúc này.
+   data-reactions phải khớp chuỗi của reactionsKey() trong chat.html (user_id:emoji, ngăn bằng ','). #}
 {% macro message_bubble(message, me_id) %}
   {% set mine = message.sender_id == me_id %}
+  {% set reactions = reactions_of(message) %}
   <div class="msg {{ 'msg-me' if mine else 'msg-them' }}{{ ' is-deleted' if message.deleted_at }}"
        data-id="{{ message.id }}"
        data-sender="{{ message.sender_id }}"
        data-edited="{{ '1' if message.edited_at else '0' }}"
        data-deleted="{{ '1' if message.deleted_at else '0' }}"
-       data-reply="{{ message.reply_to_id or 0 }}">
+       data-reply="{{ message.reply_to_id or 0 }}"
+       data-reactions="{{ message.reactions_raw or '' }}">
     {% if message.reply_to_id %}
       <div class="reply-quote">
         <span class="reply-who">{{ 'Bạn' if message.reply_sender_id == me_id else 'Họ' }}</span>
@@ -68,9 +71,17 @@
       <span class="seen-mark" hidden>· Đã xem</span>
     </div>
 
+    <div class="reactions">
+      {% for chip in reaction_chips(reactions) %}
+        <button type="button" class="reaction-chip{{ ' mine' if chip.mine }}" data-emoji="{{ chip.emoji }}"
+                title="{% if chip.mine and chip.count > 1 %}Bạn và người kia{% elif chip.mine %}Bạn{% else %}Người kia{% endif %}">{{ chip.emoji }} {{ chip.count }}</button>
+      {% endfor %}
+    </div>
+
     {% if not message.deleted_at %}
       <div class="msg-actions">
         <button type="button" class="mini act-reply">Trả lời</button>
+        <button type="button" class="mini act-react">Cảm xúc</button>
         {% if mine %}
           <button type="button" class="mini act-edit">Sửa</button>
           <button type="button" class="mini act-del">Thu hồi</button>

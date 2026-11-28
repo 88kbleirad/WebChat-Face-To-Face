@@ -15,6 +15,8 @@ Website nhắn tin giữa người với người (không dùng mô hình AI), d
 - ``GET  /chat/<peer_id>``           : cửa sổ chat với một người bạn.
 - ``GET  /api/messages/<peer_id>``   : JSON tin nhắn mới (polling).
 - ``POST /api/messages/<peer_id>``   : JSON gửi tin nhắn.
+- ``PATCH/DELETE /api/messages/<peer_id>/<message_id>`` : sửa / thu hồi tin nhắn của mình.
+- ``PUT/DELETE /api/messages/<peer_id>/<message_id>/reaction`` : thả / bỏ cảm xúc cho một tin.
 - ``GET  /api/notifications/count``  : JSON số lời mời đang chờ (badge trên navbar).
 - ``GET  /dashboard``                : thống kê CSDL (người dùng, tin nhắn, kích thước bảng).
 
@@ -190,12 +192,37 @@ def _csrf_valid() -> bool:
     return secrets.compare_digest(str(sent), str(expected))
 
 
+def _reactions_of(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cảm xúc của một tin nhắn dưới dạng danh sách (rỗng nếu tin đã bị thu hồi)."""
+    if message.get("deleted_at"):
+        return []
+    return db.parse_reactions(message.get("reactions_raw"))
+
+
+def _reaction_chips(reactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Gộp cảm xúc theo emoji: mỗi emoji một chip kèm số người và cờ 'của mình'."""
+    me_id = g.user["id"] if g.user else 0
+    chips: list[dict[str, Any]] = []
+    for reaction in reactions:
+        mine = reaction["user_id"] == me_id
+        for chip in chips:
+            if chip["emoji"] == reaction["emoji"]:
+                chip["count"] += 1
+                chip["mine"] = chip["mine"] or mine
+                break
+        else:
+            chips.append({"emoji": reaction["emoji"], "count": 1, "mine": mine})
+    return chips
+
+
 app.jinja_env.globals.update(
     csrf_token=_csrf_token,
     flag=_language_flag,
     initials=_initials,
     is_online=_is_online,
     languages=LANGUAGE_NAMES,
+    reactions_of=_reactions_of,
+    reaction_chips=_reaction_chips,
     themes=THEMES,
 )
 
@@ -330,6 +357,8 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
         "edited": row.get("edited_at") is not None,
         "deleted": row.get("deleted_at") is not None,
         "reply_to": _reply_json(row),
+        # Tin bị thu hồi không hiện cảm xúc (db.delete_message cũng đã xoá chúng)
+        "reactions": _reactions_of(row),
     }
 
 
@@ -770,6 +799,7 @@ def chat_page(peer_id: int):
         peer_last_read=db.get_peer_last_read(g.user["id"], peer_id),
         peer_typing=db.is_typing(peer_id, g.user["id"]),
         peer_online=_is_online(peer),
+        reaction_emojis=db.VALID_REACTIONS,
     )
 
 
@@ -861,6 +891,39 @@ def api_delete_message(peer_id: int, message_id: int):
 
     if not db.delete_message(g.user["id"], message_id):
         return jsonify({"error": "Không tìm thấy tin nhắn của bạn để thu hồi."}), 404
+
+    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+
+
+@app.put("/api/messages/<int:peer_id>/<int:message_id>/reaction")
+@login_required
+def api_set_reaction(peer_id: int, message_id: int):
+    """JSON thả (hoặc đổi) cảm xúc của mình cho một tin nhắn trong hội thoại."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        if db.set_reaction(g.user["id"], peer_id, message_id, payload.get("emoji")) is None:
+            return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+
+
+@app.delete("/api/messages/<int:peer_id>/<int:message_id>/reaction")
+@login_required
+def api_remove_reaction(peer_id: int, message_id: int):
+    """JSON bỏ cảm xúc của mình khỏi một tin nhắn (bỏ khi chưa thả cũng trả về 200)."""
+    if _require_friend(peer_id) is None:
+        return _forbidden()
+
+    try:
+        if db.remove_reaction(g.user["id"], peer_id, message_id) is None:
+            return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
     return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
 

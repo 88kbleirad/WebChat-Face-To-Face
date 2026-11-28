@@ -60,6 +60,10 @@ PASSWORD_MAX_LEN = 128
 
 VALID_REQUEST_STATUSES = ("pending", "accepted", "rejected")
 
+# Cảm xúc cho tin nhắn: chỉ nhận đúng danh sách này (frontend đọc lại từ đây), nên không
+# có chuyện người dùng nhét văn bản tuỳ ý vào cột emoji. Không emoji nào chứa ':' hay ','.
+VALID_REACTIONS: tuple[str, ...] = ("👍", "❤️", "😂", "😮", "😢", "🎉", "🔥")
+
 # Kiểm tra email ở mức cơ bản: có phần trước @, tên miền và dấu chấm
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -797,9 +801,19 @@ def send_message(
         return int(cursor.lastrowid or 0)
 
 
+# Cảm xúc của một tin được gộp ngay trong câu SQL đọc tin nhắn: một lần polling vẫn chỉ
+# tốn một truy vấn cho phần tin nhắn (không đếm thêm truy vấn riêng cho reaction).
+# Mỗi tin tối đa 2 người thả (``set_reaction`` chỉ cho người trong hội thoại) nên
+# GROUP_CONCAT không thể chạm ``group_concat_max_len``.
+_REACTION_FIELDS = (
+    "(SELECT GROUP_CONCAT(CONCAT(rx.user_id, ':', rx.emoji) ORDER BY rx.user_id SEPARATOR ',')"
+    " FROM message_reactions rx WHERE rx.message_id = m.id) AS reactions_raw"
+)
+
 _MESSAGE_FIELDS = (
     "m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, "
-    "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at"
+    "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at, "
+    f"{_REACTION_FIELDS}"
 )
 
 _MESSAGE_JOINS = """
@@ -810,6 +824,20 @@ _MESSAGE_JOINS = """
 _MESSAGE_COLUMNS = f"""
     SELECT {_MESSAGE_FIELDS}{_MESSAGE_JOINS}
 """
+
+
+def parse_reactions(raw: Any) -> list[dict[str, Any]]:
+    """Giải mã cột gộp ``reactions_raw`` ('user_id:emoji', ngăn bằng ',') thành danh sách.
+
+    Mọi emoji trong ``VALID_REACTIONS`` đều không chứa ':' hay ',', nên chuỗi gộp này
+    giải mã được một cách xác định (và mỗi tin tối đa 2 người thả).
+    """
+    if not raw:
+        return []
+    return [
+        {"user_id": int(user_id), "emoji": emoji}
+        for user_id, _, emoji in (item.partition(":") for item in str(raw).split(","))
+    ]
 
 
 def _like_pattern(text: str) -> str:
@@ -1046,7 +1074,7 @@ def edit_message(user_id: int, message_id: int, body: str) -> bool:
 
 
 def delete_message(user_id: int, message_id: int) -> bool:
-    """Thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá khỏi DB)."""
+    """Thu hồi tin nhắn của chính mình (xoá mềm nội dung, xoá luôn cảm xúc của tin)."""
     user_id = _check_positive_int(user_id, "user_id")
     message_id = _check_positive_int(message_id, "message_id")
 
@@ -1059,8 +1087,108 @@ def delete_message(user_id: int, message_id: int) -> bool:
             """,
             (message_id, user_id),
         )
+        revoked = cursor.rowcount == 1
+        if revoked:  # thu hồi rồi thì cảm xúc không còn nghĩa lý gì
+            cursor.execute("DELETE FROM message_reactions WHERE message_id = %s", (message_id,))
         conn.commit()
-        return cursor.rowcount == 1
+        return revoked
+
+
+def _fetch_reactions(cursor: Any, message_id: int) -> list[dict[str, Any]]:
+    """Đọc cảm xúc hiện có của một tin, sắp theo ``user_id`` (kết quả ổn định)."""
+    cursor.execute(
+        "SELECT user_id, emoji FROM message_reactions WHERE message_id = %s ORDER BY user_id",
+        (message_id,),
+    )
+    return [
+        {"user_id": int(row["user_id"]), "emoji": row["emoji"]} for row in cursor.fetchall() or []
+    ]
+
+
+def get_reactions(message_id: int) -> list[dict[str, Any]]:
+    """Danh sách cảm xúc của một tin nhắn (rỗng nếu chưa ai thả)."""
+    message_id = _check_positive_int(message_id, "message_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        return _fetch_reactions(cursor, message_id)
+
+
+def _checked_message_in_pair(cursor: Any, message_id: int, user_a_id: int, user_b_id: int) -> bool:
+    """True nếu tin nhắn thuộc đúng hội thoại (và chưa bị thu hồi).
+
+    Raises:
+        ValueError: Tin nhắn đã bị thu hồi nên không thể thả cảm xúc.
+    """
+    cursor.execute(
+        "SELECT user_a_id, user_b_id, deleted_at FROM messages WHERE id = %s", (message_id,)
+    )
+    row = cursor.fetchone()
+    if row is None or (int(row["user_a_id"]), int(row["user_b_id"])) != (user_a_id, user_b_id):
+        return False
+    if row["deleted_at"] is not None:
+        raise ValueError("Tin nhắn đã bị thu hồi nên không thể thả cảm xúc.")
+    return True
+
+
+def set_reaction(
+    user_id: int, peer_id: int, message_id: int, emoji: str
+) -> list[dict[str, Any]] | None:
+    """Thả / đổi cảm xúc của mình cho một tin trong hội thoại.
+
+    Mỗi người chỉ có một cảm xúc cho mỗi tin (khoá chính ``message_id, user_id``) nên
+    thả emoji khác là đổi; dùng ``ON DUPLICATE KEY UPDATE`` để không có khe hở chèn trùng.
+
+    Returns:
+        Danh sách cảm xúc của tin sau khi ghi, hoặc ``None`` nếu tin nhắn không nằm
+        trong hội thoại giữa hai người này.
+
+    Raises:
+        ValueError: Id không hợp lệ, emoji ngoài ``VALID_REACTIONS``, hoặc tin đã bị thu hồi.
+    """
+    # _check_pair trả về cặp đã sắp xếp nên phải giữ riêng id người thả, nếu không
+    # người có id nhỏ hơn trong cặp sẽ bị ghi thay.
+    reactor_id = _check_positive_int(user_id, "user_id")
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    message_id = _check_positive_int(message_id, "message_id")
+    emoji = _check_choice(emoji, "emoji", VALID_REACTIONS)
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        if not _checked_message_in_pair(cursor, message_id, user_a_id, user_b_id):
+            return None
+        cursor.execute(
+            """
+            INSERT INTO message_reactions (message_id, user_id, emoji)
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE emoji = VALUES(emoji), created_at = NOW()
+            """,
+            (message_id, reactor_id, emoji),
+        )
+        conn.commit()
+        return _fetch_reactions(cursor, message_id)
+
+
+def remove_reaction(user_id: int, peer_id: int, message_id: int) -> list[dict[str, Any]] | None:
+    """Bỏ cảm xúc của mình khỏi một tin (bỏ khi chưa thả cũng không lỗi).
+
+    Returns:
+        Danh sách cảm xúc còn lại của tin, hoặc ``None`` nếu tin nhắn không nằm trong
+        hội thoại giữa hai người này.
+
+    Raises:
+        ValueError: Id không hợp lệ.
+    """
+    reactor_id = _check_positive_int(user_id, "user_id")
+    user_a_id, user_b_id = _check_pair(user_id, peer_id)
+    message_id = _check_positive_int(message_id, "message_id")
+
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        if not _checked_message_in_pair(cursor, message_id, user_a_id, user_b_id):
+            return None
+        cursor.execute(
+            "DELETE FROM message_reactions WHERE message_id = %s AND user_id = %s",
+            (message_id, reactor_id),
+        )
+        conn.commit()
+        return _fetch_reactions(cursor, message_id)
 
 
 # --------------------------------------------------------------------------- #

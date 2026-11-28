@@ -40,6 +40,7 @@
        data-last-id="{{ last_id }}" data-first-id="{{ first_id }}"
        data-has-more="{{ '1' if has_more else '0' }}"
        data-peer-last-read="{{ peer_last_read }}"
+       data-emoji='{{ reaction_emojis | tojson }}'
        data-typing="{{ '1' if peer_typing else '0' }}">
     <div class="load-more-wrap">
       <button type="button" class="btn ghost" id="load-more" {% if not has_more %}hidden{% endif %}>
@@ -70,8 +71,9 @@
   </form>
 
   <p class="hint small">
-    Tin nhắn nằm trong bảng <code>messages</code>; trạng thái đã đọc trong <code>chat_states</code>;
-    tín hiệu đang nhập trong <code>typing_state</code>. Trang tự làm mới mỗi 3 giây.
+    Tin nhắn nằm trong bảng <code>messages</code>; cảm xúc cho tin trong
+    <code>message_reactions</code>; trạng thái đã đọc trong <code>chat_states</code>;
+    tín hiệu đang nhập trong <code>typing_state</code>. Trang tự làm mới mỗi 2 giây.
   </p>
   <p class="hint small" id="chat-error" hidden></p>
 </section>
@@ -125,13 +127,22 @@
     errorEl.hidden = false;
   }
 
+  // Cảm xúc là một phần "dấu vân tay" của bong bóng: đổi cảm xúc thì phải vẽ lại.
+  // Chuỗi này phải khớp data-reactions do macro message_bubble trong _macros.html in ra.
+  function reactionsKey(message) {
+    return (message.reactions || []).map(function (reaction) {
+      return reaction.user_id + ":" + reaction.emoji;
+    }).join(",");
+  }
+
   function signature(message) {
     return [
       String(message.sender_id),
       message.deleted ? "" : message.body,
       message.edited ? "1" : "0",
       message.deleted ? "1" : "0",
-      String(message.reply_to ? message.reply_to.id : 0)
+      String(message.reply_to ? message.reply_to.id : 0),
+      reactionsKey(message)
     ].join("|");
   }
 
@@ -139,7 +150,7 @@
     if (node.dataset.signature) return node.dataset.signature;
     var body = node.dataset.deleted === "1" ? "" : node.querySelector(".text").textContent;
     return [node.dataset.sender, body, node.dataset.edited, node.dataset.deleted,
-            node.dataset.reply].join("|");
+            node.dataset.reply, node.dataset.reactions || ""].join("|");
   }
 
   function bubble(message) {
@@ -151,6 +162,7 @@
     el.dataset.edited = message.edited ? "1" : "0";
     el.dataset.deleted = message.deleted ? "1" : "0";
     el.dataset.reply = message.reply_to ? message.reply_to.id : 0;
+    el.dataset.reactions = reactionsKey(message);
     el.dataset.signature = signature(message);
 
     if (message.reply_to) {
@@ -188,15 +200,48 @@
     el.append(text, meta);
 
     if (!message.deleted) {
+      var reactions = document.createElement("div");
+      reactions.className = "reactions";
+      chipList(message.reactions || []).forEach(function (chip) {
+        reactions.append(reactionChip(chip));
+      });
       var actions = document.createElement("div");
       actions.className = "msg-actions";
-      actions.append(actionButton("act-reply", "Trả lời"));
+      actions.append(actionButton("act-reply", "Trả lời"), actionButton("act-react", "Cảm xúc"));
       if (mine) {
         actions.append(actionButton("act-edit", "Sửa"), actionButton("act-del", "Thu hồi"));
       }
-      el.append(actions);
+      el.append(reactions, actions);
     }
     return el;
+  }
+
+  // Gộp cảm xúc theo emoji: mỗi emoji một chip, kèm danh sách người đã thả
+  function chipList(reactions) {
+    var chips = [];
+    reactions.forEach(function (reaction) {
+      var chip = null;
+      chips.forEach(function (candidate) {
+        if (!chip && candidate.emoji === reaction.emoji) chip = candidate;
+      });
+      if (!chip) {
+        chip = { emoji: reaction.emoji, users: [] };
+        chips.push(chip);
+      }
+      chip.users.push(reaction.user_id);
+    });
+    return chips;
+  }
+
+  function reactionChip(chip) {
+    var mine = chip.users.indexOf(meId) >= 0;
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "reaction-chip" + (mine ? " mine" : "");
+    button.dataset.emoji = chip.emoji;
+    button.title = chip.users.length > 1 ? "Bạn và người kia" : (mine ? "Bạn" : "Người kia");
+    button.textContent = chip.emoji + " " + chip.users.length;
+    return button;
   }
 
   function actionButton(cls, label) {
@@ -310,6 +355,73 @@
       .catch(function (err) { showError(err.message); });
   }
 
+  // Danh sách emoji cho phép do server cấp (db.VALID_REACTIONS) — một nguồn duy nhất
+  function emojiList() {
+    try {
+      return JSON.parse(box.dataset.emoji || "[]");
+    } catch (err) {
+      showError("không đọc được danh sách cảm xúc");
+      return [];
+    }
+  }
+
+  // Đọc chuỗi data-reactions ("user_id:emoji,...") của một bong bóng
+  function parsedReactions(node) {
+    var raw = node.dataset.reactions || "";
+    if (!raw) return [];
+    return raw.split(",").map(function (item) {
+      var cut = item.indexOf(":");
+      return { user_id: Number(item.slice(0, cut)), emoji: item.slice(cut + 1) };
+    });
+  }
+
+  function myReactionOf(node) {
+    var mine = parsedReactions(node).filter(function (reaction) {
+      return reaction.user_id === meId;
+    });
+    return mine.length ? mine[0].emoji : "";
+  }
+
+  function togglePicker(node) {
+    var open = node.querySelector(".reaction-picker");
+    if (open) { open.remove(); return; }  // bấm lần nữa thì đóng bảng chọn
+    var picker = document.createElement("div");
+    picker.className = "reaction-picker";
+    emojiList().forEach(function (emoji) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "mini pick-emoji";
+      button.dataset.emoji = emoji;
+      button.textContent = emoji;
+      picker.append(button);
+    });
+    node.querySelector(".reactions").append(picker);
+  }
+
+  // Thả đúng emoji mình đã thả = bỏ cảm xúc (mỗi người một cảm xúc cho mỗi tin)
+  function toggleReaction(node, emoji) {
+    if (myReactionOf(node) === emoji) sendReaction(node, "DELETE", null);
+    else sendReaction(node, "PUT", emoji);
+  }
+
+  function sendReaction(node, method, emoji) {
+    var options = { method: method };
+    if (method === "PUT") options.body = JSON.stringify({ emoji: emoji });
+    call("/api/messages/" + peerId + "/" + node.dataset.id + "/reaction", options)
+      .then(function (res) {
+        return res.json().catch(function () { return {}; })
+          .then(function (data) { return { ok: res.ok, data: data }; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data.message) {
+          showError(result.data.error || "không thả được cảm xúc");
+          return;
+        }
+        syncExisting(result.data.message);  // vẽ lại bong bóng kèm chip cảm xúc mới
+      })
+      .catch(function (err) { showError(err.message); });
+  }
+
   function poll() {
     call("/api/messages/" + peerId + "?after=" + lastId)
       .then(function (res) {
@@ -374,8 +486,12 @@
     var node = button.closest(".msg");
     if (!node) return;
     if (button.classList.contains("act-reply")) startReply(node);
+    else if (button.classList.contains("act-react")) togglePicker(node);
     else if (button.classList.contains("act-edit")) startEdit(node);
     else if (button.classList.contains("act-del")) doDelete(Number(node.dataset.id));
+    else if (button.classList.contains("pick-emoji") || button.classList.contains("reaction-chip")) {
+      toggleReaction(node, button.dataset.emoji);
+    }
   });
 
   bannerCancel.addEventListener("click", function () {

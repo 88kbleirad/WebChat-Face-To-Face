@@ -74,7 +74,8 @@ def _capture_queries():
 def _explain(conn, sql: str, params) -> dict:
     """EXPLAIN câu SQL (trỏ sang database test) và trả về dòng kế hoạch đầu tiên."""
     scoped_sql = (
-        sql.replace("messages", f"`{TEST_DB}`.messages")
+        sql.replace("message_reactions", f"`{TEST_DB}`.message_reactions")
+        .replace("messages", f"`{TEST_DB}`.messages")
         .replace("users", f"`{TEST_DB}`.users")
     )
     with conn.cursor() as cur:

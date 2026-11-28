@@ -13,7 +13,9 @@ import db
 
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
 PASSWORD = "matkhau123"
-APP_TABLES_RE = re.compile(r"\b(users|messages|chat_states|typing_state|friend_requests)\b")
+APP_TABLES_RE = re.compile(
+    r"\b(users|messages|message_reactions|chat_states|typing_state|friend_requests)\b"
+)
 
 
 @contextmanager
@@ -169,6 +171,21 @@ def test_fetch_poll_batch_uses_one_query():
     assert len(_app_queries(captured)) == 1
 
 
+def test_poll_batch_carries_reactions_without_an_extra_query():
+    """Cảm xúc phải đi kèm trong chính câu SQL đọc tin nhắn, không thêm truy vấn."""
+    an, binh = _friends_pair()
+    message_id = db.send_message(an["id"], binh["id"], "tin có cảm xúc")
+    db.set_reaction(binh["id"], an["id"], message_id, "❤️")
+
+    with _capture_queries() as captured:
+        messages, _recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
+
+    assert len(_app_queries(captured)) == 1
+    assert db.parse_reactions(messages[0]["reactions_raw"]) == [
+        {"user_id": binh["id"], "emoji": "❤️"}
+    ]
+
+
 def test_touch_last_seen_only_when_stale():
     an = make_user("an@example.com", "An")
 
@@ -196,6 +213,7 @@ def test_poll_uses_at_most_three_queries(client):
         db.send_message(an["id"], binh["id"], f"tin {index}")
     db.mark_read(binh["id"], an["id"])
     last_id = db.fetch_messages(an["id"], binh["id"])[-1]["id"]
+    db.set_reaction(binh["id"], an["id"], last_id, "🎉")
     _set_last_seen(binh["id"], datetime.now())  # Bình đang hoạt động
     _login(client, "an@example.com")
 
@@ -208,6 +226,7 @@ def test_poll_uses_at_most_three_queries(client):
     data = resp.get_json()
     assert data["messages"] == []
     assert len(data["recent"]) == 20
+    assert data["recent"][-1]["reactions"] == [{"user_id": binh["id"], "emoji": "🎉"}]
     assert data["peer_last_read_id"] == last_id
     assert data["peer_online"] is True
     assert data["peer_typing"] is False
