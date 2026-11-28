@@ -241,6 +241,24 @@ def _back(default_endpoint: str) -> str:
     return url_for(default_endpoint)
 
 
+def _safe_next(target: str) -> str | None:
+    """Trả về ``next`` nếu là đường dẫn nội bộ hợp lệ, ngược lại ``None``.
+
+    Chặn open redirect: ``//host`` (protocol-relative), ``/\\host`` (trình duyệt coi
+    ``\\`` như ``/``), biến thể mã hoá ``%5C``, URL có scheme/host, và ký tự điều khiển.
+    """
+    if not target.startswith("/") or target.startswith("//"):
+        return None
+    if "\\" in target or "%5c" in target.lower():
+        return None
+    if any(char in target for char in "\r\n\t"):
+        return None
+    parsed = urlparse(target)
+    if parsed.scheme or parsed.netloc:
+        return None
+    return target
+
+
 def _reply_json(row: dict[str, Any]) -> dict[str, Any] | None:
     """Thông tin tin nhắn được trả lời (None nếu đây là tin thường)."""
     if not row.get("reply_to_id"):
@@ -353,8 +371,9 @@ def login_submit():
     flash(f"Xin chào {user['full_name']}!", "success")
 
     target = request.args.get("next") or request.form.get("next") or ""
-    if target.startswith("/") and not target.startswith("//"):
-        return redirect(target)
+    next_url = _safe_next(target)
+    if next_url:
+        return redirect(next_url)
     if user["is_onboarded"]:
         return redirect(url_for("home_page"))
     return redirect(url_for("onboarding_page"))
