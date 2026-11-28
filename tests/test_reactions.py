@@ -215,6 +215,26 @@ def test_reaction_api_requires_friendship(client):
     assert count_rows("message_reactions") == 0
 
 
+@pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null"])
+def test_reaction_api_rejects_json_body_that_is_not_an_object(client, body):
+    """Thân request phải là object JSON; kiểu khác là 400, không được 500."""
+    an, binh, message_id = _pair_with_message()
+    _login(client, "an@example.com")
+    token = _csrf(client, f"/chat/{binh['id']}")
+
+    resp = client.open(
+        f"/api/messages/{binh['id']}/{message_id}/reaction",
+        method="PUT",
+        data=body,
+        headers={"X-CSRF-Token": token},
+        content_type="application/json",
+    )
+
+    assert resp.status_code == 400, resp.status_code
+    assert resp.get_json()["error"]
+    assert count_rows("message_reactions") == 0
+
+
 def test_reaction_api_sets_changes_and_removes(client):
     an, binh, message_id = _pair_with_message()
     _login(client, "an@example.com")

@@ -902,7 +902,9 @@ def api_set_reaction(peer_id: int, message_id: int):
     if _require_friend(peer_id) is None:
         return _forbidden()
 
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):  # thân request không phải object JSON → coi như thiếu emoji
+        payload = {}
     try:
         if db.set_reaction(g.user["id"], peer_id, message_id, payload.get("emoji")) is None:
             return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
