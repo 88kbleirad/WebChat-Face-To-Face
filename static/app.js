@@ -40,6 +40,18 @@
     return meta ? meta.content : "";
   };
 
+  // ---------- Xác nhận form bằng data-confirm ----------
+  // CSP không cho handler inline (onclick/onsubmit), nên mọi form cần xác nhận chỉ cần
+  // thuộc tính data-confirm="câu hỏi"; một listener bắt ở pha capture là đủ.
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || !form.dataset || !form.dataset.confirm) return;
+    if (!window.confirm(form.dataset.confirm)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+
   // ---------- Badge: lời mời kết bạn + tin nhắn chưa đọc ----------
   var notifBadge = document.getElementById("notif-badge");
   var unreadBadge = document.getElementById("unread-badge");
