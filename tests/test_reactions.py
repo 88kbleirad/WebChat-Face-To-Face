@@ -102,7 +102,7 @@ def test_reactions_are_read_back_with_messages_and_poll_batch():
     fetched = db.fetch_messages(an["id"], binh["id"])
     assert db.parse_reactions(fetched[0]["reactions_raw"]) == [{"user_id": binh["id"], "emoji": "😂"}]
 
-    messages, _recent = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
+    messages, _recent, _pinned = db.fetch_poll_batch(an["id"], binh["id"], after_id=0)
     assert db.parse_reactions(messages[0]["reactions_raw"]) == [{"user_id": binh["id"], "emoji": "😂"}]
 
 
@@ -158,14 +158,14 @@ def test_recall_message_drops_its_reactions():
     db.set_reaction(binh["id"], an["id"], message_id, "❤️")
     assert count_rows("message_reactions") == 2
 
-    assert db.delete_message(an["id"], message_id) is True
+    assert db.delete_message(an["id"], binh["id"], message_id) is True
     assert count_rows("message_reactions") == 0
     assert db.get_reactions(message_id) == []
 
 
 def test_reaction_on_recalled_message_is_rejected():
     an, binh, message_id = _pair_with_message()
-    db.delete_message(an["id"], message_id)
+    db.delete_message(an["id"], binh["id"], message_id)
     with pytest.raises(ValueError, match="thu hồi"):
         db.set_reaction(binh["id"], an["id"], message_id, "👍")
 

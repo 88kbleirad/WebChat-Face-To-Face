@@ -473,21 +473,17 @@ def test_send_and_edit_reject_a_non_string_body(client, body):
 @pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null", "", "{oops"])
 def test_signup_and_login_reject_a_non_form_body(client, body):
     """Thân không phải form gửi tới /signup, /login là form rỗng → 4xx, không tạo tài khoản/phiên."""
-    webapp._login_failures.clear()
     users_before = count_rows("users")
-    try:
-        for path in ("/signup", "/login"):
-            token = _csrf(client, path)
-            resp = client.post(
-                path,
-                data=body,
-                headers={"X-CSRF-Token": token},
-                content_type="application/json",
-            )
-            assert resp.status_code < 500, (path, resp.status_code)
-            assert resp.status_code in (400, 401, 429), (path, resp.status_code)
-    finally:
-        webapp._login_failures.clear()
+    for path in ("/signup", "/login"):
+        token = _csrf(client, path)
+        resp = client.post(
+            path,
+            data=body,
+            headers={"X-CSRF-Token": token},
+            content_type="application/json",
+        )
+        assert resp.status_code < 500, (path, resp.status_code)
+        assert resp.status_code in (400, 401, 429), (path, resp.status_code)
 
     assert count_rows("users") == users_before
     assert client.get("/inbox").status_code == 302  # không có phiên đăng nhập nào được tạo

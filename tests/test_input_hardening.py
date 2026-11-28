@@ -31,14 +31,6 @@ def client():
         yield test_client
 
 
-@pytest.fixture(autouse=True)
-def _clean_login_failures():
-    """Bộ đếm đăng nhập sai là biến toàn cục: dọn trước/sau mỗi test để không lây."""
-    webapp._login_failures.clear()
-    yield
-    webapp._login_failures.clear()
-
-
 def _csrf(client, path):
     html = client.get(path).get_data(as_text=True)
     match = CSRF_RE.search(html)
@@ -302,7 +294,11 @@ def test_login_rejects_a_nul_appended_password(client):
 
 
 def test_login_rejects_an_overlong_password_without_hashing(client, monkeypatch):
-    """Mật khẩu 1 triệu ký tự bị từ chối trước khi băm (mật khẩu lưu DB luôn ≤ 128 ký tự)."""
+    """Mật khẩu dài hơn PASSWORD_MAX_LEN bị từ chối trước khi băm (không tốn scrypt).
+
+    Dùng 5 000 ký tự (vượt xa 128 nhưng vẫn dưới MAX_CONTENT_LENGTH 256 KB): thân request
+    quá lớn đã bị chặn ở tầng 413, còn ca này kiểm tra đúng nhánh ``_password_cannot_match``.
+    """
     make_user("an@example.com", "Nguyễn Văn An")
     hashed: list[tuple] = []
     real = webapp.check_password_hash
@@ -313,7 +309,7 @@ def test_login_rejects_an_overlong_password_without_hashing(client, monkeypatch)
 
     monkeypatch.setattr(webapp, "check_password_hash", spy)
 
-    resp = _post_form(client, "/login", {"email": "an@example.com", "password": "x" * 1_000_000}, "/login")
+    resp = _post_form(client, "/login", {"email": "an@example.com", "password": "x" * 5000}, "/login")
 
     assert resp.status_code == 401, resp.status_code
     assert hashed == []  # không tốn công băm chuỗi khổng lồ

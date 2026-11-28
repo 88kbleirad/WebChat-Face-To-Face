@@ -34,6 +34,7 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 import db  # noqa: E402
 
 TABLES = (
+    "user_blocks",
     "message_reactions",
     "messages",
     "chat_states",
@@ -97,7 +98,7 @@ def prepare_test_database():
 
 @pytest.fixture(autouse=True)
 def clean_tables(prepare_test_database):
-    """Xoá sạch dữ liệu cả ba bảng trước mỗi test để cách ly."""
+    """Xoá sạch dữ liệu của mọi bảng trước mỗi test để cách ly."""
     with _admin_connection_scope() as conn:
         cursor = conn.cursor()
         cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
@@ -107,6 +108,22 @@ def clean_tables(prepare_test_database):
         conn.commit()
         cursor.close()
     yield
+
+
+@pytest.fixture(autouse=True)
+def clean_runtime_state():
+    """Cách ly trạng thái nằm trong RAM: bộ đếm rate limit và danh sách ``ADMIN_EMAILS``."""
+    from ratelimit import LIMITER
+
+    LIMITER.reset()
+    previous = os.environ.get("ADMIN_EMAILS")
+    os.environ["ADMIN_EMAILS"] = ""
+    yield
+    LIMITER.reset()
+    if previous is None:
+        os.environ.pop("ADMIN_EMAILS", None)
+    else:
+        os.environ["ADMIN_EMAILS"] = previous
 
 
 # --------------------------------------------------------------------------- #
@@ -165,8 +182,21 @@ def be_friends(sender_id: int, recipient_id: int) -> int:
 
 
 def make_admin(user_id: int) -> None:
-    """Nâng một người dùng lên ``role = 'admin'`` (dashboard chỉ admin mới vào được)."""
+    """Cho một người dùng vào nhóm quản trị: ``role = 'admin'`` + email trong ``ADMIN_EMAILS``.
+
+    Dashboard giờ chỉ xét ``ADMIN_EMAILS`` (không còn dựa vào ``role``), nên helper phải
+    làm cả hai việc để test cũ giữ nguyên ý nghĩa "người này là admin".
+    """
+    email = db.get_user_email(user_id)
+    assert email, f"không tìm thấy người dùng id={user_id}"
     with _admin_connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute(f"UPDATE `{TEST_DB}`.users SET role = 'admin' WHERE id = %s", (user_id,))
         conn.commit()
-        assert cursor.rowcount == 1, f"không tìm thấy người dùng id={user_id}"
+
+    registered = {
+        item.strip().lower()
+        for item in os.environ.get("ADMIN_EMAILS", "").split(",")
+        if item.strip()
+    }
+    registered.add(email.strip().lower())
+    os.environ["ADMIN_EMAILS"] = ",".join(sorted(registered))

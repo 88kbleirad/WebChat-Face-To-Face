@@ -40,6 +40,7 @@ def test_required_tables_exist():
         "message_reactions",
         "chat_states",
         "typing_state",
+        "user_blocks",
     } <= tables
 
 
@@ -78,6 +79,7 @@ def test_users_columns_types():
         "learning_language",
         "profile_pic",
         "is_onboarded",
+        "session_version",
         "created_at",
         "last_seen_at",
     }
@@ -91,6 +93,10 @@ def test_users_columns_types():
     assert cols["is_onboarded"]["type"] == "tinyint(1)"
     assert cols["is_onboarded"]["default"] == "0"
     assert cols["is_onboarded"]["nullable"] == "NO"
+    # MySQL 8.0.19+ bỏ display width của INT ('int'); MySQL 5.7/MariaDB trả 'int(11)'
+    assert cols["session_version"]["type"] in ("int", "int(11)")
+    assert cols["session_version"]["default"] == "0"
+    assert cols["session_version"]["nullable"] == "NO"
     assert cols["last_seen_at"]["nullable"] == "YES"
     assert "CURRENT_TIMESTAMP" in (cols["created_at"]["default"] or "").upper()
 
@@ -133,12 +139,15 @@ def test_messages_columns_types():
         "created_at",
         "edited_at",
         "deleted_at",
+        "pinned_at",
     }
     assert cols["body"]["type"] == "text"
     assert cols["body"]["nullable"] == "NO"
     assert cols["reply_to_id"]["nullable"] == "YES"
     assert cols["edited_at"]["nullable"] == "YES"
     assert cols["deleted_at"]["nullable"] == "YES"
+    assert cols["pinned_at"]["type"] == "datetime"
+    assert cols["pinned_at"]["nullable"] == "YES"
 
 
 def test_chat_states_columns_types():
@@ -177,6 +186,22 @@ def test_message_reactions_columns_types():
     assert cols["emoji"]["nullable"] == "NO"
     assert cols["message_id"]["nullable"] == "NO"
     assert cols["user_id"]["nullable"] == "NO"
+
+
+def test_user_blocks_columns_types():
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "user_blocks")
+    finally:
+        conn.close()
+
+    assert set(cols) == {"blocker_id", "blocked_id", "created_at"}
+    assert cols["blocker_id"]["nullable"] == "NO"
+    assert cols["blocked_id"]["nullable"] == "NO"
+    assert cols["blocker_id"]["key"] == "PRI"
+    assert cols["blocked_id"]["key"] == "PRI"
+    assert cols["created_at"]["nullable"] == "NO"
+    assert "CURRENT_TIMESTAMP" in (cols["created_at"]["default"] or "").upper()
 
 
 def _indexes(conn, table):
@@ -236,6 +261,17 @@ def test_message_reaction_indexes():
     assert reactions["idx_message_reactions_user"] == "user_id"
 
 
+def test_user_block_indexes():
+    conn = _admin_connect()
+    try:
+        blocks = _indexes(conn, "user_blocks")
+    finally:
+        conn.close()
+
+    # Chặn là theo cặp (người chặn, người bị chặn): khoá chính chống trùng cặp
+    assert blocks["PRIMARY"] == "blocker_id,blocked_id"
+
+
 def test_foreign_keys():
     conn = _admin_connect()
     try:
@@ -263,6 +299,8 @@ def test_foreign_keys():
     assert ("chat_states", "peer_id", "users") in pairs
     assert ("typing_state", "user_id", "users") in pairs
     assert ("typing_state", "peer_id", "users") in pairs
+    assert ("user_blocks", "blocker_id", "users") in pairs
+    assert ("user_blocks", "blocked_id", "users") in pairs
 
 
 def test_charset_utf8mb4():
@@ -326,4 +364,68 @@ def test_messages_pair_order_check_constraint():
             except mysql.connector.Error as e:
                 assert e.errno in (3819, 4025)  # CHECK constraint failed (MySQL / MariaDB)
     finally:
+        conn.close()
+
+
+def test_user_blocks_check_constraint_and_primary_key():
+    """Tự chặn mình bị CHECK chặn, chặn trùng cặp bị khoá chính chặn.
+
+    ``user_blocks`` chưa nằm trong danh sách TRUNCATE của conftest, nên test tự dọn dòng
+    mình vừa ghi ở ``finally`` để không làm hỏng các test chạy sau.
+    """
+    conn = _admin_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.check_clause
+                  FROM information_schema.CHECK_CONSTRAINTS c
+                  JOIN information_schema.TABLE_CONSTRAINTS t
+                    ON t.constraint_schema = c.constraint_schema
+                   AND t.constraint_name = c.constraint_name
+                 WHERE t.table_schema = %s AND t.table_name = 'user_blocks'
+                   AND t.constraint_type = 'CHECK'
+                """,
+                (TEST_DB,),
+            )
+            clauses = [row[0] for row in cur.fetchall()]
+            assert len(clauses) == 1, f"user_blocks phải có đúng 1 CHECK: {clauses}"
+            assert "blocker_id" in clauses[0] and "blocked_id" in clauses[0]
+
+            cur.execute(
+                f"INSERT INTO `{TEST_DB}`.users (email, password_hash, full_name) VALUES "
+                "('a@example.com','h','A'), ('b@example.com','h','B')"
+            )
+            cur.execute(f"SELECT MIN(id), MAX(id) FROM `{TEST_DB}`.users")
+            low, high = cur.fetchone()
+            conn.commit()
+
+            try:
+                cur.execute(
+                    f"INSERT INTO `{TEST_DB}`.user_blocks (blocker_id, blocked_id) "
+                    "VALUES (%s, %s)",
+                    (low, low),
+                )
+                raise AssertionError("chk_user_blocks_not_self phải chặn tự chặn mình")
+            except mysql.connector.Error as e:
+                assert e.errno in (3819, 4025)  # CHECK constraint failed (MySQL / MariaDB)
+
+            cur.execute(
+                f"INSERT INTO `{TEST_DB}`.user_blocks (blocker_id, blocked_id) VALUES (%s, %s)",
+                (low, high),
+            )
+            try:
+                cur.execute(
+                    f"INSERT INTO `{TEST_DB}`.user_blocks (blocker_id, blocked_id) "
+                    "VALUES (%s, %s)",
+                    (low, high),
+                )
+                raise AssertionError("khoá chính phải chặn chặn trùng cặp")
+            except mysql.connector.Error as e:
+                assert e.errno == 1062  # ER_DUP_ENTRY
+        conn.commit()
+    finally:
+        with conn.cursor() as cur:
+            cur.execute(f"DELETE FROM `{TEST_DB}`.user_blocks")
+        conn.commit()
         conn.close()
