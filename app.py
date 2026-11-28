@@ -786,6 +786,27 @@ def _text_field(payload: dict[str, Any], name: str) -> str:
     return value.strip()
 
 
+def _optional_int_field(payload: dict[str, Any], name: str) -> int | None:
+    """Đọc một trường id tuỳ chọn trong thân JSON; ``null``/``0`` nghĩa là không có.
+
+    Chỉ nhận số nguyên thật: ``true``/``1.5``/``"1"``/``1e999`` (vô cực) là 400 — trước đây
+    ``int()`` ép chúng thành 1 (và ``int(inf)`` ném OverflowError → 500).
+
+    Raises:
+        ValueError: Giá trị không phải số nguyên, hoặc là số âm.
+    """
+    value = payload.get(name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} phải là số nguyên, nhận {type(value).__name__}.")
+    if value == 0:
+        return None
+    if value < 0:
+        raise ValueError(f"{name} phải là số nguyên dương, nhận {value}.")
+    return value
+
+
 @app.get("/chat/<int:peer_id>")
 @login_required
 def chat_page(peer_id: int):
@@ -877,10 +898,9 @@ def api_send_message(peer_id: int):
         return _forbidden()
 
     payload = _json_object()
-    raw_reply = payload.get("reply_to")
     try:
         body = _text_field(payload, "body")
-        reply_to_id = None if raw_reply in (None, "", 0) else int(raw_reply)
+        reply_to_id = _optional_int_field(payload, "reply_to")
         message_id = db.send_message(g.user["id"], peer_id, body, reply_to_id=reply_to_id)
     except (TypeError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
