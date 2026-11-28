@@ -104,3 +104,27 @@ def test_unknown_email_is_limited_the_same_way(client):
     for _ in range(5):
         assert _attempt(client, email="khong-ton-tai@example.com").status_code == 401
     assert _attempt(client, email="khong-ton-tai@example.com").status_code == 429
+
+
+def test_failure_map_stays_bounded_when_emails_change(client, monkeypatch):
+    """Dội email lạ liên tục không được làm bộ đếm phình vô hạn (trần bộ nhớ phải giữ)."""
+    monkeypatch.setattr(webapp, "MAX_TRACKED_LOGIN_FAILURES", 5)
+
+    for index in range(20):
+        _attempt(client, email=f"u{index}@example.com")
+
+    assert len(webapp._login_failures) <= 5
+    # mục mới nhất vẫn được đếm, mục cũ nhất đã bị bỏ
+    assert ("u19@example.com", "203.0.113.7") in webapp._login_failures
+    assert ("u0@example.com", "203.0.113.7") not in webapp._login_failures
+
+
+def test_bounded_map_still_blocks_the_same_key_at_the_cap(client, monkeypatch):
+    """Cùng một email sai 5 lần vẫn bị chặn dù bộ đếm đang ở sát trần."""
+    monkeypatch.setattr(webapp, "MAX_TRACKED_LOGIN_FAILURES", 5)
+    for index in range(4):
+        _attempt(client, email=f"u{index}@example.com")
+
+    for _ in range(5):
+        assert _attempt(client).status_code == 401
+    assert _attempt(client).status_code == 429

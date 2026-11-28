@@ -461,7 +461,12 @@ def _login_blocked(key: tuple[str, str]) -> bool:
 
 
 def _record_login_failure(key: tuple[str, str]) -> None:
-    """Ghi nhận một lần đăng nhập sai (dọn bớt mục hết hạn nếu nhớ quá nhiều)."""
+    """Ghi nhận một lần đăng nhập sai, giữ bộ đếm không vượt ``MAX_TRACKED_LOGIN_FAILURES``.
+
+    Đổi email liên tục tạo ra vô số cặp (email, IP) còn hạn, nên chỉ dọn mục hết hạn là
+    không đủ: bộ nhớ vẫn phình mãi. Khi chạm trần, bỏ thêm mục có lần sai cũ nhất.
+    Đánh đổi: dưới một đợt dội email lạ, mục cũ nhất có thể bị quên (trần bộ nhớ thắng).
+    """
     if len(_login_failures) >= MAX_TRACKED_LOGIN_FAILURES:
         now = _now()
         for stale in [
@@ -469,6 +474,9 @@ def _record_login_failure(key: tuple[str, str]) -> None:
             if not stamps or now - stamps[-1] >= LOGIN_WINDOW_SECONDS
         ]:
             _login_failures.pop(stale, None)
+        while len(_login_failures) >= MAX_TRACKED_LOGIN_FAILURES:
+            oldest = min(_login_failures, key=lambda other: _login_failures[other][-1])
+            _login_failures.pop(oldest, None)
     _login_failures.setdefault(key, []).append(_now())
 
 

@@ -1,133 +1,139 @@
 # WebChat — Flask + MySQL
 
-Thesis: **Building a WebChat with Flask and MySQL database administration**
+Đồ án: **Xây dựng WebChat bằng Flask và quản trị cơ sở dữ liệu MySQL**
 
-A person-to-person chat website (no AI/model involved). Flask + Jinja2 on the front end,
-MySQL stores accounts, friendships, messages, read pointers and typing signals; a dashboard
-renders database statistics with pandas + matplotlib.
+Website chat giữa người với người (không dùng AI/mô hình nào). Flask + Jinja2 ở phía giao diện,
+MySQL lưu tài khoản, quan hệ bạn bè, tin nhắn, mốc đã đọc và tín hiệu “đang nhập”; trang dashboard
+vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib.
 
-## Features
+## Tính năng
 
-| Area | What it does |
+| Nhóm | Nội dung |
 |---|---|
-| Accounts | Sign up, log in, log out, change password; `werkzeug.security` hashes, session cookie `HttpOnly` + `SameSite=Lax`, CSRF token on every POST/PATCH/DELETE |
-| Profile | Onboarding (full name, native/learning language, location, bio, avatar URL), editable at `/profile` |
-| Friends | Recommend learners (language match first, pending invitations first), send / accept / reject invitations, friend list with unread counters, unfriend |
-| Inbox | `/inbox` — one row per conversation: last message, time, unread count, online dot; navbar badge polls every 10 s |
-| Chat | One-to-one chat stored in `messages`: reply with quote, edit, recall (soft delete, body wiped), load older messages, search inside the conversation, “Đã xem” marker, “đang nhập...” indicator, online heartbeat |
+| Tài khoản | Đăng ký, đăng nhập, đăng xuất, đổi mật khẩu; mật khẩu băm bằng `werkzeug.security`, cookie phiên `HttpOnly` + `SameSite=Lax`, token CSRF cho mọi POST/PATCH/DELETE |
+| Hồ sơ | Onboarding (họ tên, ngôn ngữ bản ngữ/đang học, vị trí, giới thiệu, URL ảnh đại diện), sửa lại ở `/profile` |
+| Bạn bè | Gợi ý người học mới (khớp ngôn ngữ trước, lời mời đang chờ trước), gửi / đồng ý / từ chối lời mời, danh sách bạn kèm số tin chưa đọc, huỷ kết bạn |
+| Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng poll mỗi 10 giây |
+| Chat | Trò chuyện một-một lưu trong `messages`: trả lời kèm trích dẫn, sửa, thu hồi (xoá mềm, xoá nội dung), tải tin cũ hơn, tìm trong cuộc trò chuyện, mốc “Đã xem”, báo “đang nhập...”, nhịp tim báo “đang hoạt động” |
 | Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
-| Themes | 6 colour themes in the navbar, kept in `localStorage`, applied before first paint |
-| Dashboard | **Admin only** (`users.role = 'admin'`): counters, messages per day, top senders, table sizes from `information_schema` (server-side matplotlib → base64 PNG). Never shows message content (`body` is not even selected from MySQL) |
-| Security | Login `next` must be an internal path (open redirect blocked), 5 failed logins per email + IP in 10 min → `429`, production refuses to start without `FLASK_SECRET_KEY` |
+| Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`, áp dụng trước lần vẽ đầu tiên |
+| Dashboard | **Chỉ quản trị viên** (`users.role = 'admin'`): thẻ số liệu, số tin theo ngày, người gửi nhiều tin nhất, kích thước bảng lấy từ `information_schema` (matplotlib vẽ ở server → PNG base64). Không bao giờ hiện nội dung tin nhắn (`body` còn không được `SELECT` khỏi MySQL) |
+| Bảo mật | `next` khi đăng nhập phải là đường dẫn nội bộ (chặn open redirect), sai 5 lần / email + IP trong 10 phút → `429`, production từ chối chạy nếu thiếu `FLASK_SECRET_KEY` |
 
-## Run
+## Chạy
 
 ```bash
 pip install -r requirements.txt
-# start MySQL (XAMPP) → import schema.sql (phpMyAdmin → Import) → creates webchat_db
-# database created with an older schema.sql? run the migrations instead of dropping it:
+# khởi động MySQL (XAMPP) → import schema.sql (phpMyAdmin → Import) → tạo webchat_db
+# đã có cơ sở dữ liệu tạo bằng schema.sql cũ? chạy migrations thay vì xoá:
 #   mysql -u root webchat_db < migrations/001_add_users_role.sql
 cp .env.example .env        # Windows: copy .env.example .env
 python app.py               # http://127.0.0.1:5000
 ```
 
-Register the first account in the browser; the second account shows up under “Kết nối người học mới”.
-`schema.sql` is written for a fresh database — if an old `webchat_db` exists, run the migrations in
-`migrations/` or drop it before importing.
+Đăng ký tài khoản đầu tiên trong trình duyệt; tài khoản thứ hai sẽ hiện ở mục “Kết nối người học mới”.
+`schema.sql` viết cho cơ sở dữ liệu mới — nếu đã có `webchat_db` cũ, chạy migrations trong
+`migrations/` hoặc xoá nó trước khi import.
 
-To open `/dashboard`, make your account an admin once:
+Muốn mở `/dashboard`, đặt tài khoản của bạn thành admin một lần:
 
 ```sql
 UPDATE users SET role = 'admin' WHERE email = 'ban@example.com';
 ```
 
-## Layout
+## Cấu trúc
 
-| File | Role |
+| File | Vai trò |
 |---|---|
-| `app.py` | Flask routes: auth, profile, friends, inbox, chat + JSON API, dashboard, error handling |
-| `db.py` | MySQL layer: users, friend requests, messages, read state, typing, statistics |
-| `schema.sql` | Creates database `webchat_db` + 6 tables |
-| `templates/`, `static/` | Jinja2 pages, stylesheet with themes, small vanilla JS |
-| `migrations/` | Incremental SQL for databases created with an earlier `schema.sql` |
-| `test_db.py` | Manual smoke script (creates 2 users, a friendship, a reply, read state, typing) |
+| `app.py` | Route Flask: tài khoản, hồ sơ, bạn bè, hộp thư, chat + JSON API, dashboard, xử lý lỗi |
+| `db.py` | Tầng MySQL: người dùng, lời mời kết bạn, tin nhắn, mốc đã đọc, đang nhập, thống kê |
+| `schema.sql` | Tạo cơ sở dữ liệu `webchat_db` + 6 bảng |
+| `templates/`, `static/` | Trang Jinja2, stylesheet với các bộ màu, JavaScript thuần |
+| `migrations/` | SQL tăng dần cho cơ sở dữ liệu tạo bằng `schema.sql` đời trước |
+| `test_db.py` | Script smoke chạy tay (tạo 2 người dùng, một tình bạn, một tin trả lời, mốc đã đọc, đang nhập) |
 
 ## Endpoints
 
-| Method | Path | Description |
+| Method | Đường dẫn | Mô tả |
 |---|---|---|
-| GET/POST | `/signup`, `/login` | Create account / start session (`?next=` must be an internal path) |
-| POST | `/logout` | End session |
-| GET/POST | `/onboarding`, `/profile`, `/password` | Profile setup, profile edit, password change |
-| GET | `/`, `/friends`, `/inbox`, `/notifications` | Home, friends, conversations, invitations |
-| POST | `/friend-request/<user_id>` | Send a friend request |
-| POST | `/friend-request/<id>/accept` , `/reject` | Answer a friend request |
-| POST | `/friends/<peer_id>/remove` | Unfriend (message history stays in MySQL) |
-| GET | `/chat/<peer_id>` | Chat window (`?q=` search, `?before=<id>` older messages) |
-| GET | `/api/messages/<peer_id>` | Poll: new messages, 20 recent (edited/recalled state), typing, online, peer read pointer |
-| POST | `/api/messages/<peer_id>` | Send a message (`body`, optional `reply_to`) |
-| PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Edit / recall an own message |
-| PUT/DELETE | `/api/messages/<peer_id>/<message_id>/reaction` | Set/change (`{"emoji": "👍"}`) or remove your reaction to a message; returns the message JSON with its `reactions` |
-| POST | `/api/messages/<peer_id>/read` | Mark the conversation read |
-| POST | `/api/typing/<peer_id>` | “typing…” signal |
-| POST | `/api/presence` | Presence heartbeat |
-| GET | `/api/notifications/count` | `{pending, unread}` for the navbar badges |
-| GET | `/dashboard` | Admin-only (`role = 'admin'`) database statistics, filtered by `start_date`, `end_date`; aggregate figures only |
+| GET/POST | `/signup`, `/login` | Tạo tài khoản / mở phiên đăng nhập (`?next=` phải là đường dẫn nội bộ) |
+| POST | `/logout` | Đóng phiên |
+| GET/POST | `/onboarding`, `/profile`, `/password` | Khai hồ sơ, sửa hồ sơ, đổi mật khẩu |
+| GET | `/`, `/friends`, `/inbox`, `/notifications` | Trang chủ, bạn bè, danh sách cuộc trò chuyện, lời mời |
+| POST | `/friend-request/<user_id>` | Gửi lời mời kết bạn |
+| POST | `/friend-request/<id>/accept` , `/reject` | Trả lời lời mời kết bạn |
+| POST | `/friends/<peer_id>/remove` | Huỷ kết bạn (lịch sử tin nhắn vẫn nằm trong MySQL) |
+| GET | `/chat/<peer_id>` | Cửa sổ chat (`?q=` tìm kiếm, `?before=<id>` tin cũ hơn) |
+| GET | `/api/messages/<peer_id>` | Poll: tin mới, 20 tin gần nhất (trạng thái đã sửa/thu hồi), đang nhập, đang hoạt động, mốc đã đọc của bạn kia |
+| POST | `/api/messages/<peer_id>` | Gửi tin (`body`, `reply_to` tuỳ chọn) |
+| PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Sửa / thu hồi tin của mình |
+| PUT/DELETE | `/api/messages/<peer_id>/<message_id>/reaction` | Thả/đổi (`{"emoji": "👍"}`) hoặc bỏ cảm xúc của bạn cho một tin; trả về JSON tin nhắn kèm `reactions` |
+| POST | `/api/messages/<peer_id>/read` | Đánh dấu đã đọc cuộc trò chuyện |
+| POST | `/api/typing/<peer_id>` | Tín hiệu “đang nhập...” |
+| POST | `/api/presence` | Nhịp tim báo đang hoạt động |
+| GET | `/api/notifications/count` | `{pending, unread}` cho huy hiệu trên thanh điều hướng |
+| GET | `/dashboard` | Thống kê cơ sở dữ liệu, chỉ quản trị viên (`role = 'admin'`), lọc theo `start_date`, `end_date`; chỉ số liệu tổng hợp |
 
-JSON bodies: every route that takes a body (send, edit, reaction) reads it with
-`app._json_object()`, which accepts **only a JSON object** and treats anything else — `[1, 2]`,
-`"abc"`, `123`, `true`, a missing or malformed body — as empty, so the route answers with its usual
-`400` and nothing is written. Do not use `request.get_json(silent=True) or {}` instead:
-`get_json` returns the raw value for valid non-object JSON (it only maps missing/broken JSON to
-`None`), so `payload.get(...)` raises `AttributeError` → `500`. Text fields are read with
-`app._text_field()`, which refuses anything but a string: `{"body": [1, 2]}`, `123` or an object is
-`400` — it is not `str()`-coerced into the message.
+Thân JSON: mọi route nhận thân (gửi, sửa, cảm xúc) đều đọc bằng `app._json_object()`, hàm này
+**chỉ nhận object JSON** và coi mọi thứ khác — `[1, 2]`, `"abc"`, `123`, `true`, thân thiếu hoặc
+hỏng — là rỗng, nên route trả về lỗi thường lệ `400` và không ghi gì. Đừng dùng
+`request.get_json(silent=True) or {}` thay cho nó: `get_json` trả về nguyên giá trị khi JSON hợp lệ
+mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), nên `payload.get(...)` ném
+`AttributeError` → `500`. Trường văn bản đọc bằng `app._text_field()`, chỉ nhận chuỗi:
+`{"body": [1, 2]}`, `123` hay một object là `400` — không bị `str()` ép thành nội dung tin nhắn.
 
-Error codes: `400` invalid input (including a JSON body that is not an object) or missing CSRF token,
-`302` to `/login` when anonymous,
-`401` wrong credentials / API without session, `403` chat with a non-friend or `/dashboard` as a
-normal user, `404` editing a message that is not yours (also for a reaction on a message outside the
-conversation), `429` too many failed logins
-(5 per email + IP per 10 minutes), `503` MySQL unreachable (HTML page or JSON for `/api/*`).
+Mã trạng thái: `400` đầu vào sai (kể cả thân JSON không phải object) hoặc thiếu token CSRF,
+`302` về `/login` khi chưa đăng nhập,
+`401` sai thông tin đăng nhập / gọi API khi chưa có phiên, `403` chat với người chưa kết bạn hoặc mở
+`/dashboard` bằng tài khoản thường, `404` sửa tin không phải của mình (cả thả cảm xúc cho tin ngoài
+cuộc trò chuyện), `429` đăng nhập sai quá nhiều lần
+(5 lần / email + IP / 10 phút, tối đa `MAX_TRACKED_LOGIN_FAILURES` cặp được giữ trong bộ nhớ),
+`503` không kết nối được MySQL (trang HTML hoặc JSON cho `/api/*`).
 
-## Database
+Token CSRF được so sánh ở dạng **byte**: `secrets.compare_digest` ném `TypeError` với chuỗi `str`
+chứa ký tự ngoài ASCII, nên một POST có ô `csrf_token` (hoặc header `X-CSRF-Token`) chứa `ộ` từng
+trả `500` ở mọi route. Mọi trường hợp không khớp — kể cả giá trị ngoài ASCII — đều là `400`.
 
-- `users` — account (`email` unique, `password_hash`, `role` ENUM(`user`/`admin`)), profile,
-  `is_onboarded`, `last_seen_at` (written at most once every 30 seconds).
-- `friend_requests` — one row per pair (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, both ids are foreign keys.
-- `messages` — `user_a_id < user_b_id` (CHECK) so a pair always shares one conversation,
-  `reply_to_id` self foreign key, `edited_at`, `deleted_at` (soft delete).
-- `chat_states` — per user and peer: `last_read_message_id` (unread counters, “Đã xem”).
-- `message_reactions` — one row per person and message (`PRIMARY KEY (message_id, user_id)`), so the
-  database itself blocks duplicates when someone changes their emoji; `emoji` is limited to
-  `db.VALID_REACTIONS` and only the two people in the conversation may react. Recall deletes the rows.
-- `typing_state` — one row per user with `typing_at`; considered expired after a few seconds.
+## Cơ sở dữ liệu
 
-Indexes cover the conversation pair (`user_a_id, user_b_id, id`), date filters
-(`created_at`), senders, reply targets and unread lookups.
+- `users` — tài khoản (`email` duy nhất, `password_hash`, `role` ENUM(`user`/`admin`)), hồ sơ,
+  `is_onboarded`, `last_seen_at` (chỉ ghi nhiều nhất một lần mỗi 30 giây).
+- `friend_requests` — một dòng cho mỗi cặp (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, hai id đều là khoá ngoại.
+- `messages` — `user_a_id < user_b_id` (CHECK) nên mỗi cặp luôn dùng chung một cuộc trò chuyện,
+  `reply_to_id` là khoá ngoại trỏ về chính bảng, `edited_at`, `deleted_at` (xoá mềm).
+- `chat_states` — theo từng người và người bạn: `last_read_message_id` (đếm tin chưa đọc, “Đã xem”).
+- `message_reactions` — một dòng cho mỗi người và mỗi tin (`PRIMARY KEY (message_id, user_id)`), nên
+  chính cơ sở dữ liệu chặn trùng khi ai đó đổi emoji; `emoji` chỉ nhận giá trị trong
+  `db.VALID_REACTIONS` và chỉ hai người trong cuộc trò chuyện được thả. Thu hồi tin thì xoá các dòng này.
+- `typing_state` — một dòng cho mỗi người với `typing_at`; quá vài giây thì coi như hết hiệu lực.
 
-Connections come from a small pool (`db.POOL_SIZE`, reset on lease return); a full poll of
-`/api/messages` issues at most 3 statements (session user + merged chat context
-+ merged messages/recent), and presence is written only when `last_seen_at` is older than 30 s.
+Index phủ cặp trò chuyện (`user_a_id, user_b_id, id`), lọc theo ngày (`created_at`), người gửi,
+tin được trả lời và tra cứu tin chưa đọc.
 
-## Database tests
+Kết nối lấy từ một pool nhỏ (`db.POOL_SIZE`, reset khi trả về); một lần poll `/api/messages` đầy đủ
+chỉ chạy tối đa 3 câu lệnh (người dùng của phiên + ngữ cảnh trò chuyện gộp + tin nhắn/tin mới gộp),
+và nhịp tim chỉ ghi khi `last_seen_at` đã cũ hơn 30 giây.
+
+## Test cơ sở dữ liệu
 
 ```bash
 export DB_NAME=webchat_db_test    # Windows: set DB_NAME=webchat_db_test
 pytest -q
 ```
 
-Tests build the test database from `schema.sql`, `TRUNCATE` between tests, and refuse to run
-when `DB_NAME=webchat_db`. They cover the schema (columns, indexes, foreign keys, utf8mb4),
-the data layer (users, friendships, messages, read state, typing, statistics), connection and
-resource handling, SQL-injection attempts, index usage at 10 000 rows, the browser flows
-through Flask's test client: signup → onboarding → invitations → chat (reply, edit, recall,
-search, pagination) → inbox badges → unfriend → password change — plus the security and
-performance rules added later: admin-only dashboard without message content
-(`tests/test_dashboard_admin.py`), open-redirect blocking (`tests/test_login_redirect.py`),
-the `FLASK_SECRET_KEY` startup rule (`tests/test_app_config.py`), login rate limiting
-(`tests/test_login_rate_limit.py`), the connection pool (`tests/test_db_pool.py`) and the
-query budget of one poll (`tests/test_poll_queries.py`). Reactions have their own suite
-(`tests/test_reactions.py`: one emoji per person per message, recalled messages, other conversations,
-emoji outside the allowlist), and `tests/test_webapp.py` checks that a JSON body which is not an
-object gives `400` — never `500` — on send, edit and reaction.
+Test tự dựng cơ sở dữ liệu test từ `schema.sql`, `TRUNCATE` giữa các test, và từ chối chạy khi
+`DB_NAME=webchat_db`. Bộ test phủ lược đồ (cột, index, khoá ngoại, utf8mb4), tầng dữ liệu (người
+dùng, bạn bè, tin nhắn, mốc đã đọc, đang nhập, thống kê), quản lý kết nối và tài nguyên, các lần thử
+SQL injection, việc dùng index ở mức 10 000 dòng, và các luồng trên trình duyệt qua test client của
+Flask: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu
+hộp thư → huỷ kết bạn → đổi mật khẩu — cộng với các quy tắc bảo mật và hiệu năng thêm sau:
+dashboard chỉ quản trị viên và không có nội dung tin nhắn (`tests/test_dashboard_admin.py`), chặn
+open redirect (`tests/test_login_redirect.py`), quy tắc bắt buộc `FLASK_SECRET_KEY` khi khởi động
+(`tests/test_app_config.py`), giới hạn đăng nhập sai (`tests/test_login_rate_limit.py`), pool kết nối
+(`tests/test_db_pool.py`) và hạn mức truy vấn của một lần poll (`tests/test_poll_queries.py`).
+Cảm xúc có bộ test riêng (`tests/test_reactions.py`: một emoji cho mỗi người mỗi tin, tin đã thu hồi,
+cuộc trò chuyện khác, emoji ngoài danh sách cho phép), và `tests/test_webapp.py` kiểm tra rằng thân
+JSON không phải object trả `400` — không bao giờ `500` — ở gửi, sửa và cảm xúc.
+`tests/test_input_hardening.py` quét toàn bộ bề mặt nhận dữ liệu (tham số query, `reply_to`, đăng ký,
+hồ sơ, mật khẩu, thân tin nhắn, token CSRF) với các giá trị sai kiểu — `[1, 2]`, `true`, `1.5`,
+`1e999`, NUL, chuỗi quá dài — khẳng định `400` và không ghi dòng nào.
