@@ -54,8 +54,32 @@ import db  # noqa: E402
 
 load_dotenv()
 
+# Chế độ dev (mặc định) cho phép chạy nhanh khi mới cài đặt; production (FLASK_DEBUG=0)
+# thì bắt buộc phải có FLASK_SECRET_KEY thật, không dùng khoá mặc định.
+DEBUG_MODE = os.getenv("FLASK_DEBUG", "1") == "1"
+DEV_SECRET_KEY = "doi-secret-key-nay-trong-file-env"  # chỉ dùng khi FLASK_DEBUG=1
+
+
+def _secret_key() -> str:
+    """Khoá ký cookie phiên.
+
+    Raises:
+        RuntimeError: Thiếu ``FLASK_SECRET_KEY`` khi chạy với ``FLASK_DEBUG=0`` —
+            khoá mặc định ai cũng biết nên tuyệt đối không dùng trong production.
+    """
+    key = os.getenv("FLASK_SECRET_KEY")
+    if key:
+        return key
+    if not DEBUG_MODE:
+        raise RuntimeError(
+            "Thiếu FLASK_SECRET_KEY: hãy đặt một chuỗi ngẫu nhiên trong .env hoặc biến môi trường "
+            "trước khi chạy với FLASK_DEBUG=0 (khoá mặc định không được phép dùng ngoài chế độ dev)."
+        )
+    return DEV_SECRET_KEY
+
+
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET_KEY", "doi-secret-key-nay-trong-file-env")
+app.secret_key = _secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,  # JavaScript không đọc được cookie phiên
     SESSION_COOKIE_SAMESITE="Lax",  # chặn gửi cookie từ site khác
@@ -921,5 +945,5 @@ if __name__ == "__main__":
     app.run(
         host=os.getenv("FLASK_HOST", "127.0.0.1"),
         port=int(os.getenv("FLASK_PORT", "5000")),
-        debug=os.getenv("FLASK_DEBUG", "1") == "1",
+        debug=DEBUG_MODE,
     )
