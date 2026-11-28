@@ -215,7 +215,7 @@ def test_reaction_api_requires_friendship(client):
     assert count_rows("message_reactions") == 0
 
 
-@pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null"])
+@pytest.mark.parametrize("body", ["[1, 2]", '"abc"', "123", "true", "null", "", "{oops"])
 def test_reaction_api_rejects_json_body_that_is_not_an_object(client, body):
     """Thân request phải là object JSON; kiểu khác là 400, không được 500."""
     an, binh, message_id = _pair_with_message()
