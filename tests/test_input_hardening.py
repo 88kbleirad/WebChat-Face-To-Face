@@ -328,3 +328,43 @@ def test_login_still_works_with_the_right_password(client):
 
     assert resp.status_code == 302, resp.status_code
     assert client.get("/inbox").status_code == 200
+
+
+# --------------------------------------------------------------------------- #
+# Token CSRF cũng là dữ liệu request: ký tự ngoài ASCII từng làm mọi POST nổ 500
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("token", ["é", "ộ", "👍", "abc" + NUL, "é" * 500])
+def test_form_post_with_a_non_ascii_csrf_token_is_400_not_500(client, token):
+    """``secrets.compare_digest`` chỉ so được chuỗi ASCII: token lạ phải là 400, không phải 500."""
+    _csrf(client, "/login")  # phiên đã có token thật
+
+    resp = client.post("/login", data={"email": "an@example.com", "password": PASSWORD, "csrf_token": token})
+
+    assert resp.status_code == 400, (token[:12], resp.status_code)
+    assert "CSRF" in resp.get_data(as_text=True)
+    assert count_rows("users") == 0  # route không hề chạy
+    assert client.get("/inbox").status_code == 302  # cũng không mở phiên
+
+
+def test_json_post_with_a_non_ascii_csrf_header_is_400_not_500(client):
+    """Cùng lỗi qua header của các route API (request không đăng nhập cũng chạm tới)."""
+    _csrf(client, "/login")
+
+    resp = client.post("/api/messages/1", json={"body": "xin chào"}, headers={"X-CSRF-Token": "ộ"})
+
+    assert resp.status_code == 400, resp.status_code
+    assert resp.get_json()["error"].startswith("Phiên làm việc")
+    assert count_rows("messages") == 0
+
+
+def test_correct_csrf_token_still_passes_after_a_non_ascii_attempt(client):
+    """Chặn mới không được làm hỏng đường đúng: token trong phiên vẫn phải khớp."""
+    make_user("an@example.com", "Nguyễn Văn An")
+    token = _csrf(client, "/login")
+    bad = client.post("/login", data={"email": "an@example.com", "password": PASSWORD, "csrf_token": "é"})
+    assert bad.status_code == 400, bad.status_code
+
+    resp = client.post("/login", data={"email": "an@example.com", "password": PASSWORD, "csrf_token": token})
+
+    assert resp.status_code == 302, resp.status_code
+    assert client.get("/inbox").status_code == 200

@@ -184,12 +184,20 @@ def _csrf_token() -> str:
 
 
 def _csrf_valid() -> bool:
-    """Đối chiếu token CSRF mà form/fetch gửi lên với token trong phiên."""
+    """Đối chiếu token CSRF mà form/fetch gửi lên với token trong phiên.
+
+    So sánh ở dạng byte: ``secrets.compare_digest`` **không** nhận chuỗi ``str`` có ký tự
+    ngoài ASCII (ném ``TypeError``), nên một POST với ``csrf_token=ộ`` từng làm sập cả
+    request bằng 500 — dù token đúng luôn là ASCII (``token_urlsafe``).
+    """
     expected = session.get("csrf_token")
     if not expected:
         return False
     sent = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
-    return secrets.compare_digest(str(sent), str(expected))
+    return secrets.compare_digest(
+        str(sent).encode("utf-8", "surrogatepass"),
+        str(expected).encode("utf-8", "surrogatepass"),
+    )
 
 
 def _reactions_of(message: dict[str, Any]) -> list[dict[str, Any]]:
