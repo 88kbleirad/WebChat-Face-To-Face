@@ -1095,9 +1095,14 @@ def fetch_overview() -> dict[str, Any]:
 def fetch_table_sizes() -> list[dict[str, Any]]:
     """Kích thước từng bảng trong database đang dùng (đọc information_schema)."""
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        # MySQL 8 trả tên cột INFORMATION_SCHEMA bằng CHỮ HOA (TABLE_NAME, DATA_LENGTH...)
+        # nên phải đặt alias tường minh để luôn nhận được khoá chữ thường.
         cursor.execute(
             """
-            SELECT table_name, table_rows, data_length, index_length
+            SELECT table_name   AS table_name,
+                   table_rows   AS table_rows,
+                   data_length  AS data_length,
+                   index_length AS index_length
               FROM information_schema.TABLES
              WHERE table_schema = DATABASE()
              ORDER BY table_name
