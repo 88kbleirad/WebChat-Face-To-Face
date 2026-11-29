@@ -16,6 +16,7 @@ vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib.
 | Tìm bạn | `/search?q=&page=` tìm theo **họ tên hoặc nơi ở** (không tìm theo email), 12 kết quả/trang, ẩn người chưa onboarding và người bị chặn hai chiều; thẻ dùng chung macro `suggest_card` với gợi ý ở trang chủ |
 | Chặn | `/blocked` + nút “Chặn” (có hộp xác nhận) trên thẻ bạn và trang chat: bảng `user_blocks`, huỷ kết bạn, ẩn hai chiều khỏi gợi ý/tìm kiếm, hộp thư của **người chặn** bỏ qua người bị chặn; lời mời bị từ chối với cùng một thông báo để không lộ ai chặn ai; tin nhắn cũ vẫn giữ |
 | Ghim tin | `messages.pinned_at`, tối đa 5 tin/hội thoại, cả hai bên ghim được; thanh “Đã ghim” tự cập nhật theo polling, bấm một mục thì cuộn tới tin; thu hồi tin thì bỏ ghim |
+| Realtime | Tin nhắn, sửa/thu hồi, cảm xúc, ghim, “đang nhập”, “đã xem”, “đang hoạt động” tới ngay qua **WebSocket** (Flask-SocketIO, chế độ `threading`); mất kết nối thì tự quay lại vòng poll 2 giây, mọi API `/api/*` vẫn nguyên vẹn làm đường dự phòng |
 | Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng poll mỗi 10 giây |
 | Chat | Trò chuyện một-một lưu trong `messages`: trả lời kèm trích dẫn, sửa, thu hồi (xoá mềm, xoá nội dung), tải tin cũ hơn, tìm trong cuộc trò chuyện, mốc “Đã xem”, báo “đang nhập...”, nhịp tim báo “đang hoạt động” |
 | Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
@@ -112,11 +113,52 @@ Token CSRF được so sánh ở dạng **byte**: `secrets.compare_digest` ném 
 chứa ký tự ngoài ASCII, nên một POST có ô `csrf_token` (hoặc header `X-CSRF-Token`) chứa `ộ` từng
 trả `500` ở mọi route. Mọi trường hợp không khớp — kể cả giá trị ngoài ASCII — đều là `400`.
 
+## Sự kiện WebSocket (realtime)
+
+Client ở `templates/chat.html`: thư viện **Socket.IO 4.8.1 (MIT)** đặt sẵn ở
+`static/socket.io.min.js` (không gọi CDN lúc chạy, CSP `script-src 'self'` cho phép), cộng phần nối
+sự kiện viết tay trong trang (JavaScript thuần, luôn dùng `textContent`).
+
+**Xác thực & chống CSWSH:** socket dùng chính cookie phiên của HTTP (`SameSite=Lax`); trong `connect`,
+server đọc `session['user_id']`, nạp người dùng và lặp lại phép kiểm `session_version` như HTTP, đồng
+thời kiểm header `Origin` theo `SOCKETIO_ALLOWED_ORIGINS` — **thiếu Origin cũng bị từ chối**. Đổi mật
+khẩu hoặc đăng xuất thì socket của người đó bị ngắt ngay.
+
+**Client gửi → server** (mỗi sự kiện một object JSON, cùng quy tắc kiểm tra kiểu như API HTTP):
+
+| Sự kiện | Payload | Ghi chú |
+|---|---|---|
+| `join` | `{peer_id}` | vào room của hội thoại; chỉ khi hai người đang là bạn bè |
+| `send` | `{peer_id, body, reply_to?}` | giống `POST /api/messages/<peer>` |
+| `edit` | `{peer_id, message_id, body}` | giống `PATCH` |
+| `recall` | `{peer_id, message_id}` | giống `DELETE` |
+| `react` | `{peer_id, message_id, emoji\|null}` | `null`/`""` là bỏ cảm xúc |
+| `pin` | `{peer_id, message_id, pinned}` | `pinned` phải là true/false |
+| `read` | `{peer_id}` | mốc “đã xem” |
+| `typing` | `{peer_id}` | tín hiệu “đang nhập” (client tự hạn 3 giây/lần) |
+| `presence` | `{}` | nhịp tim “đang hoạt động” |
+
+**Server gửi → client**: `ready` (`{user_id, peer_id}` sau khi vào room), `message:new`
+(`{message}`), `message:updated` (`{message, pinned}` — sửa/thu hồi/cảm xúc/ghim), `read`
+(`{user_id, last_read_id}`), `typing` (`{user_id, typing}`), `presence` (`{user_id, online}`),
+`conversation:closed` (`{reason: "blocked"}` khi bị chặn giữa chừng), `error`
+(`{event, error, retry?}` — payload sai/hết hạn mức thì chỉ trả lỗi, **không** ngắt kết nối).
+
+Mọi sự kiện ghi gọi **đúng hàm dịch vụ** mà route HTTP dùng (`app._api_*`), nên quyền, kiểm tra kiểu,
+hạn mức và thông báo lỗi giống hệt HTTP; phần phát sự kiện cũng nằm trong đó nên gửi bằng HTTP hay
+bằng socket thì hai bên đều nhận như nhau. Thân sự kiện bị chặn ở 256 KB (bằng `MAX_CONTENT_LENGTH`)
+và mỗi người có hạn mức riêng `socket:<user_id>` 240 sự kiện/phút.
+
+**Ghi tin vẫn đi qua HTTP JSON** (`POST/PATCH/DELETE` giữ CSRF và kiểm tra như cũ); WebSocket lo phần
+nhận tức thì và các tín hiệu. Vì vậy trang chat vẫn chạy đủ chức năng khi socket không mở được —
+`poll()` 2 giây tự bật lại khi `disconnect`/`connect_error`.
+
 ## Cấu hình triển khai
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `ADMIN_EMAILS` | rỗng | Email được xem `/dashboard`, cách nhau bởi dấu phẩy, so sánh không phân biệt hoa/thường. `users.role` **không** còn dùng cho việc này |
+| `SOCKETIO_ALLOWED_ORIGINS` | suy ra từ `FLASK_HOST`/`FLASK_PORT` | Origin được phép mở WebSocket, cách nhau bởi dấu phẩy (ví dụ `https://chat.example.com`). Kết nối thiếu header `Origin` bị từ chối; chạy thật sau tên miền thì **phải** đặt biến này |
 | `FLASK_SECRET_KEY` | sinh ngẫu nhiên | Khoá ký cookie phiên. Thiếu, ngắn hơn 16 ký tự hoặc bắt đầu bằng `doi-` thì app **không dừng** mà dùng `secrets.token_hex(32)` cho tiến trình này và ghi cảnh báo — phiên cũ mất khi khởi động lại |
 | `FLASK_DEBUG` | `0` | Chỉ bật dev khi đặt rõ `1`; production không bao giờ bật nhầm |
 | `SESSION_COOKIE_SECURE` | `0` | Đặt `1` khi chạy sau HTTPS (bật cookie `Secure` và header HSTS) |
@@ -125,6 +167,10 @@ trả `500` ở mọi route. Mọi trường hợp không khớp — kể cả g
   worker đếm riêng, giới hạn thực tế nhân theo số worker; muốn chia sẻ đúng thì phải dùng Redis.
   Bộ đếm có trần `ratelimit.MAX_KEYS` (50 000 khoá, bỏ khoá ít dùng nhất) nên đổi email/IP liên tục
   không làm phình bộ nhớ.
+- **WebSocket chạy chế độ `threading` (một tiến trình).** Room của Socket.IO nằm trong RAM: chạy
+  nhiều worker thì hai người có thể rơi vào hai worker khác nhau và **không** thấy tin của nhau —
+  phải thêm `message_queue` (Redis) và sticky session, hoặc giữ `--workers 1`. Không dùng
+  eventlet/gevent vì phải monkey-patch cả `mysql-connector`/`pandas`/`matplotlib` đang dùng.
 - **Sau reverse proxy (nginx, Caddy...) hãy bật `ProxyFix`** để `request.remote_addr` là IP thật:
   `app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)`. Không bật thì mọi người dùng chung
   một khoá giới hạn theo IP (và `X-Forwarded-For` do client tự đặt sẽ bị tin nếu bật quá nhiều lớp).
@@ -169,7 +215,11 @@ pytest -q
 ```
 
 Test tự dựng cơ sở dữ liệu test từ `schema.sql`, `TRUNCATE` giữa các test, và từ chối chạy khi
-`DB_NAME=webchat_db`. Bộ test phủ lược đồ (cột, index, khoá ngoại, utf8mb4), tầng dữ liệu (người
+`DB_NAME=webchat_db`. `tests/test_realtime.py` dựng kết nối `socketio.test_client` thật để canh
+WebSocket: từ chối khi chưa đăng nhập / Origin lạ / thiếu Origin / phiên cũ, người lạ và người bị
+chặn không vào được room, tin và các cập nhật (sửa, thu hồi, cảm xúc, ghim) tới đối phương ngay, tín
+hiệu “đang nhập”/“đã xem”/“đang hoạt động”, payload sai kiểu không ghi CSDL, và **polling cũ vẫn
+chạy** khi không mở socket. Bộ test phủ lược đồ (cột, index, khoá ngoại, utf8mb4), tầng dữ liệu (người
 dùng, bạn bè, tin nhắn, mốc đã đọc, đang nhập, thống kê), quản lý kết nối và tài nguyên, các lần thử
 SQL injection, việc dùng index ở mức 10 000 dòng, và các luồng trên trình duyệt qua test client của
 Flask: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu

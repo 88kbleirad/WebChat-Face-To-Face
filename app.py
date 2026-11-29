@@ -32,7 +32,7 @@ import secrets
 import time
 from datetime import date, datetime, timedelta
 from functools import wraps
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 from urllib.parse import urlparse
 
 import matplotlib
@@ -57,6 +57,7 @@ from werkzeug.security import check_password_hash, generate_password_hash  # noq
 from werkzeug.wrappers import Response  # noqa: E402
 
 import db  # noqa: E402
+import realtime  # noqa: E402
 from ratelimit import LIMITER  # noqa: E402
 
 load_dotenv()
@@ -113,6 +114,10 @@ app.config.update(
     SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE,  # bật khi chạy sau HTTPS
     MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,  # chặn thân request khổng lồ
 )
+
+# WebSocket cho trang chat (xem realtime.py). Polling HTTP vẫn chạy nguyên vẹn làm đường
+# dự phòng: mất socket thì trang chat tự quay lại vòng poll.
+realtime.init_app(app)
 
 CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
 RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để thấy tin sửa/thu hồi)
@@ -704,7 +709,9 @@ def login_submit():
 @app.post("/logout")
 @login_required
 def logout():
-    """Đóng phiên đăng nhập."""
+    """Đóng phiên đăng nhập (ngắt luôn socket đang mở của người này)."""
+    if g.user is not None:
+        realtime.disconnect_user(g.user["id"])
     session.clear()
     flash("Đã đăng xuất.", "success")
     return redirect(url_for("login_page"))
@@ -947,6 +954,9 @@ def block_user(user_id: int):
     except ValueError as e:
         flash(str(e), "error")
     else:
+        if blocked:
+            # Đá hai bên khỏi room WebSocket: người bị chặn không được thấy tin mới nữa.
+            realtime.close_conversation(g.user["id"], user_id)
         flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
     return redirect(_back("friends_page"))
 
@@ -1022,6 +1032,8 @@ def password_submit():
 
     LIMITER.clear(key)
     session["sv"] = int(new_version)
+    # session_version vừa tăng: mọi socket đang mở cũng phải đăng xuất như phiên HTTP.
+    realtime.disconnect_user(g.user["id"])
     flash("Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập sau.", "success")
     return redirect(url_for("password_page"))
 
@@ -1029,20 +1041,71 @@ def password_submit():
 # --------------------------------------------------------------------------- #
 # Chat
 # --------------------------------------------------------------------------- #
-def _require_friend(peer_id: int) -> dict[str, Any] | None:
-    """Trả về hồ sơ người bạn, hoặc None nếu không phải bạn bè."""
+def _friend_or_none(user_id: int, peer_id: int) -> dict[str, Any] | None:
+    """Hồ sơ người bạn nếu hai người đang là bạn bè, ngược lại ``None``.
+
+    Dùng chung cho route HTTP (qua :func:`_require_friend`) và sự kiện WebSocket — sự kiện
+    socket không có ``g.user`` nên phải nhận ``user_id`` tường minh. Chặn người khác cũng
+    làm mất quan hệ bạn bè (``db.block_user`` xoá lời mời đã chấp nhận), nên hàm này đồng
+    thời là phép kiểm "không bị chặn".
+    """
     peer = db.get_user(peer_id)
     if peer is None:
         return None
-    relation = db.get_friend_request_between(g.user["id"], peer_id)
+    relation = db.get_friend_request_between(user_id, peer_id)
     if relation is None or relation["status"] != "accepted":
         return None
     return peer
 
 
-def _forbidden() -> tuple[Any, int]:
-    """Lỗi 403 dùng chung cho mọi API chat."""
-    return jsonify({"error": "Bạn chỉ có thể nhắn tin với người đã kết bạn."}), 403
+class ApiResult(NamedTuple):
+    """Kết quả của một thao tác JSON: dùng chung cho route HTTP và sự kiện WebSocket.
+
+    ``app.realtime`` gọi đúng các hàm ``_api_*`` này rồi biến ``ApiResult`` thành sự kiện
+    socket, nên quyền/hạn mức/kiểm tra kiểu chỉ tồn tại ở một chỗ.
+    """
+
+    status: int
+    payload: dict[str, Any]
+    headers: dict[str, str] = {}
+
+
+def _ok_result(payload: dict[str, Any], status: int = 200) -> ApiResult:
+    return ApiResult(status, payload)
+
+
+def _error_result(message: str, status: int = 400) -> ApiResult:
+    return ApiResult(status, {"error": message})
+
+
+def _forbidden_result() -> ApiResult:
+    """403 như :func:`_forbidden` nhưng ở dạng :class:`ApiResult`."""
+    return _error_result("Bạn chỉ có thể nhắn tin với người đã kết bạn.", status=403)
+
+
+def _limit_result(key: str, limit: int, window: float) -> ApiResult | None:
+    """Như :func:`_limited` nhưng trả :class:`ApiResult` để socket cũng dùng được.
+
+    429 kèm ``Retry-After`` y hệt HTTP (route HTTP dựng lại header từ ``headers``).
+    """
+    ok, retry = LIMITER.hit(key, limit, window)
+    if ok:
+        return None
+    return ApiResult(
+        429,
+        {"error": "Bạn đã thao tác quá nhiều lần. Hãy thử lại sau ít phút."},
+        {"Retry-After": str(max(1, int(retry)))},
+    )
+
+
+def _as_response(result: ApiResult) -> Any:
+    """Phản hồi HTTP từ một :class:`ApiResult` (giữ nguyên mã trạng thái và header)."""
+    return jsonify(result.payload), result.status, result.headers
+
+
+def _require_friend(peer_id: int) -> dict[str, Any] | None:
+    """Trả về hồ sơ người bạn, hoặc None nếu không phải bạn bè."""
+    return _friend_or_none(g.user["id"], peer_id)
 
 
 def _int_param(name: str, default: int = 0) -> int:
@@ -1165,7 +1228,7 @@ def api_messages(peer_id: int):
     try:
         context = db.get_chat_context(g.user["id"], peer_id)
         if context is None:
-            return _forbidden()
+            return _as_response(_forbidden_result())
         messages, recent, pinned = db.fetch_poll_batch(
             g.user["id"],
             peer_id,
@@ -1192,163 +1255,214 @@ def api_messages(peer_id: int):
     )
 
 
+def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
+    """Gửi một tin nhắn: quyền, hạn mức, kiểm tra kiểu — dùng chung HTTP và WebSocket."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    if (limited := _limit_result(f"send:{user_id}", SEND_LIMIT, SEND_WINDOW_SECONDS)):
+        return limited
+
+    try:
+        body = _text_field(payload, "body")
+        reply_to_id = _optional_int_field(payload, "reply_to")
+        message_id = db.send_message(user_id, peer_id, body, reply_to_id=reply_to_id)
+    except (TypeError, ValueError) as e:
+        return _error_result(str(e))
+
+    db.touch_last_seen(user_id)
+    created = db.get_message(message_id)
+    payload = {"status": "success", "message": _message_json(created)}
+    realtime.broadcast_message_new(user_id, peer_id, payload["message"])
+    return _ok_result(payload, status=201)
+
+
 @app.post("/api/messages/<int:peer_id>")
 @login_required
 def api_send_message(peer_id: int):
     """JSON gửi một tin nhắn (có thể kèm ``reply_to`` là id tin được trả lời)."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    if (limited := _limited(f"send:{g.user['id']}", SEND_LIMIT, SEND_WINDOW_SECONDS)):
+    return _as_response(_api_send(g.user["id"], peer_id, _json_object()))
+
+
+def _api_edit(user_id: int, peer_id: int, message_id: int, payload: dict[str, Any]) -> ApiResult:
+    """Sửa nội dung tin nhắn của chính mình (dùng chung HTTP và WebSocket)."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
         return limited
 
-    payload = _json_object()
     try:
         body = _text_field(payload, "body")
-        reply_to_id = _optional_int_field(payload, "reply_to")
-        message_id = db.send_message(g.user["id"], peer_id, body, reply_to_id=reply_to_id)
+        updated = db.edit_message(user_id, peer_id, message_id, body)
     except (TypeError, ValueError) as e:
-        return jsonify({"error": str(e)}), 400
+        return _error_result(str(e))
+    if not updated:
+        return _error_result("Không tìm thấy tin nhắn của bạn để sửa.", status=404)
 
-    db.touch_last_seen(g.user["id"])
-    created = db.get_message(message_id)
-    return jsonify({"status": "success", "message": _message_json(created)}), 201
+    payload = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"])
+    return _ok_result(payload)
 
 
 @app.patch("/api/messages/<int:peer_id>/<int:message_id>")
 @login_required
 def api_edit_message(peer_id: int, message_id: int):
     """JSON sửa nội dung tin nhắn của chính mình."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+    return _as_response(_api_edit(g.user["id"], peer_id, message_id, _json_object()))
+
+
+def _api_recall(user_id: int, peer_id: int, message_id: int) -> ApiResult:
+    """Thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
         return limited
 
-    payload = _json_object()
-    try:
-        body = _text_field(payload, "body")
-        updated = db.edit_message(g.user["id"], peer_id, message_id, body)
-    except (TypeError, ValueError) as e:
-        return jsonify({"error": str(e)}), 400
-    if not updated:
-        return jsonify({"error": "Không tìm thấy tin nhắn của bạn để sửa."}), 404
+    if not db.delete_message(user_id, peer_id, message_id):
+        return _error_result("Không tìm thấy tin nhắn của bạn để thu hồi.", status=404)
 
-    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+    payload = {
+        "status": "success",
+        "message": _message_json(db.get_message(message_id)),
+        "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
+    }
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
+    return _ok_result(payload)
 
 
 @app.delete("/api/messages/<int:peer_id>/<int:message_id>")
 @login_required
 def api_delete_message(peer_id: int, message_id: int):
     """JSON thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
-        return limited
-
-    if not db.delete_message(g.user["id"], peer_id, message_id):
-        return jsonify({"error": "Không tìm thấy tin nhắn của bạn để thu hồi."}), 404
-
-    return jsonify(
-        {
-            "status": "success",
-            "message": _message_json(db.get_message(message_id)),
-            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
-        }
-    )
+    return _as_response(_api_recall(g.user["id"], peer_id, message_id))
 
 
-def _set_pin(peer_id: int, message_id: int, pinned: bool) -> Any:
-    """Ghim/bỏ ghim một tin và trả về JSON tin nhắn + danh sách ghim của hội thoại."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    if (limited := _limited(f"write:{g.user['id']}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
+def _api_pin(user_id: int, peer_id: int, message_id: int, pinned: bool) -> ApiResult:
+    """Ghim/bỏ ghim một tin: trả JSON tin nhắn + danh sách ghim của hội thoại."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
         return limited
     try:
-        changed = db.set_pinned(g.user["id"], peer_id, message_id, pinned)
+        changed = db.set_pinned(user_id, peer_id, message_id, pinned)
     except ValueError as e:
-        return jsonify({"error": str(e)}), 400
+        return _error_result(str(e))
     if not changed:
-        return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
-    return jsonify(
-        {
-            "status": "success",
-            "message": _message_json(db.get_message(message_id)),
-            "pinned": [_message_json(row) for row in db.get_pinned(g.user["id"], peer_id)],
-        }
-    )
+        return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
+    payload = {
+        "status": "success",
+        "message": _message_json(db.get_message(message_id)),
+        "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
+    }
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
+    return _ok_result(payload)
 
 
 @app.post("/api/messages/<int:peer_id>/<int:message_id>/pin")
 @login_required
 def api_pin_message(peer_id: int, message_id: int):
     """JSON ghim một tin trong hội thoại (tối đa :data:`PIN_LIMIT` tin mỗi hội thoại)."""
-    return _set_pin(peer_id, message_id, True)
+    return _as_response(_api_pin(g.user["id"], peer_id, message_id, True))
 
 
 @app.delete("/api/messages/<int:peer_id>/<int:message_id>/pin")
 @login_required
 def api_unpin_message(peer_id: int, message_id: int):
     """JSON bỏ ghim một tin trong hội thoại (bỏ tin chưa ghim vẫn là 200)."""
-    return _set_pin(peer_id, message_id, False)
+    return _as_response(_api_pin(g.user["id"], peer_id, message_id, False))
+
+
+def _api_set_reaction(
+    user_id: int, peer_id: int, message_id: int, payload: dict[str, Any]
+) -> ApiResult:
+    """Thả (hoặc đổi) cảm xúc của mình cho một tin — như ``PUT /reaction``."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+
+    try:
+        if db.set_reaction(user_id, peer_id, message_id, payload.get("emoji")) is None:
+            return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
+    except ValueError as e:
+        return _error_result(str(e))
+
+    payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
+    return _ok_result(payload_out)
 
 
 @app.put("/api/messages/<int:peer_id>/<int:message_id>/reaction")
 @login_required
 def api_set_reaction(peer_id: int, message_id: int):
     """JSON thả (hoặc đổi) cảm xúc của mình cho một tin nhắn trong hội thoại."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
+    return _as_response(_api_set_reaction(g.user["id"], peer_id, message_id, _json_object()))
 
-    payload = _json_object()
+
+def _api_remove_reaction(user_id: int, peer_id: int, message_id: int) -> ApiResult:
+    """Bỏ cảm xúc của mình khỏi một tin — như ``DELETE /reaction``."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+
     try:
-        if db.set_reaction(g.user["id"], peer_id, message_id, payload.get("emoji")) is None:
-            return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
+        if db.remove_reaction(user_id, peer_id, message_id) is None:
+            return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
     except ValueError as e:
-        return jsonify({"error": str(e)}), 400
+        return _error_result(str(e))
 
-    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+    payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
+    return _ok_result(payload_out)
 
 
 @app.delete("/api/messages/<int:peer_id>/<int:message_id>/reaction")
 @login_required
 def api_remove_reaction(peer_id: int, message_id: int):
     """JSON bỏ cảm xúc của mình khỏi một tin nhắn (bỏ khi chưa thả cũng trả về 200)."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
+    return _as_response(_api_remove_reaction(g.user["id"], peer_id, message_id))
 
-    try:
-        if db.remove_reaction(g.user["id"], peer_id, message_id) is None:
-            return jsonify({"error": "Không tìm thấy tin nhắn này trong hội thoại."}), 404
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
 
-    return jsonify({"status": "success", "message": _message_json(db.get_message(message_id))})
+def _api_read(user_id: int, peer_id: int) -> ApiResult:
+    """Đánh dấu đã đọc hội thoại (route HTTP và sự kiện socket ``read``)."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    last_read_id = db.mark_read(user_id, peer_id)
+    realtime.broadcast_read(user_id, peer_id, last_read_id)
+    return _ok_result({"status": "success", "last_read_id": last_read_id})
 
 
 @app.post("/api/messages/<int:peer_id>/read")
 @login_required
 def api_mark_read(peer_id: int):
     """JSON đánh dấu đã đọc hội thoại (gọi sau khi nhận tin mới)."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    return jsonify({"status": "success", "last_read_id": db.mark_read(g.user["id"], peer_id)})
+    return _as_response(_api_read(g.user["id"], peer_id))
+
+
+def _api_typing(user_id: int, peer_id: int) -> ApiResult:
+    """Báo cho người kia biết mình đang nhập tin."""
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    db.set_typing(user_id, peer_id)
+    realtime.broadcast_typing(user_id, peer_id)
+    return _ok_result({"status": "success"})
 
 
 @app.post("/api/typing/<int:peer_id>")
 @login_required
 def api_typing(peer_id: int):
     """JSON báo cho người kia biết mình đang nhập tin."""
-    if _require_friend(peer_id) is None:
-        return _forbidden()
-    db.set_typing(g.user["id"], peer_id)
-    return jsonify({"status": "success"})
+    return _as_response(_api_typing(g.user["id"], peer_id))
+
+
+def _api_presence(user_id: int) -> ApiResult:
+    """Nhịp tim giữ trạng thái 'đang hoạt động' chính xác."""
+    db.touch_last_seen(user_id)
+    realtime.broadcast_presence(user_id)
+    return _ok_result({"status": "success"})
 
 
 @app.post("/api/presence")
 @login_required
 def api_presence():
     """JSON heartbeat giữ trạng thái 'đang hoạt động' chính xác."""
-    db.touch_last_seen(g.user["id"])
-    return jsonify({"status": "success"})
+    return _as_response(_api_presence(g.user["id"]))
 
 
 @app.get("/api/notifications/count")
@@ -1493,8 +1607,11 @@ def handle_db_error(error: db.DatabaseConnectionError):
 
 
 if __name__ == "__main__":
-    app.run(
+    # socketio.run dùng chính server werkzeug (chế độ threading) — cùng cổng với HTTP.
+    realtime.socketio.run(
+        app,
         host=os.getenv("FLASK_HOST", "127.0.0.1"),
         port=int(os.getenv("FLASK_PORT", "5000")),
         debug=DEBUG_MODE,
+        allow_unsafe_werkzeug=True,
     )
