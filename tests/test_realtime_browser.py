@@ -262,3 +262,37 @@ def test_badge_updates_instantly_on_a_page_without_a_chat_socket(two_contexts, l
            }""",
         timeout=BADGE_DEADLINE_MS,
     )
+
+
+def test_badge_on_the_chat_page_updates_for_a_message_from_another_friend(browser, live_server):
+    """Đang chat với B, tin từ **người khác** (C) vẫn làm huy hiệu trên trang chat đổi ngay.
+
+    Đây là ca mà cách sửa rẻ ("refresh khi có sự kiện của hội thoại đang mở") không làm được:
+    A không ở trong room của C, nên chỉ đường đẩy theo **người** mới tới được. Trang chat nhận
+    `badge` trên chính socket của nó (base.html bỏ qua vì đã có socket riêng).
+    """
+    an, binh = _two_friends()
+    chi = make_user("c@example.com", "Lê Thị C")
+    be_friends(an["id"], chi["id"])
+    context_a = browser.new_context(viewport=VIEWPORT)
+    context_c = browser.new_context(viewport=VIEWPORT)
+    try:
+        page_a = context_a.new_page()
+        page_c = context_c.new_page()
+        _open_chat(page_a, live_server, "a@example.com", binh["id"])
+        _open_chat(page_c, live_server, "c@example.com", an["id"])
+        assert page_a.evaluate("() => document.getElementById('unread-badge').hidden") is True
+
+        page_c.fill("#chat-input", f"tin từ C {time.time_ns()}")
+        page_c.click("#send-btn")
+
+        page_a.wait_for_function(
+            """() => {
+                 var b = document.getElementById('unread-badge');
+                 return !!b && !b.hidden && b.textContent === '1';
+               }""",
+            timeout=BADGE_DEADLINE_MS,
+        )
+    finally:
+        context_a.close()
+        context_c.close()
