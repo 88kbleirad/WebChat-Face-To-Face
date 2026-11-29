@@ -48,14 +48,21 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Cài phụ thuộc
         run: |
           python -m pip install --upgrade pip
-          # requirements.txt là phụ thuộc để chạy app (Flask, MySQL, pandas, matplotlib);
-          # pytest không nằm trong đó nên cài riêng, ghim đúng bản dùng ở máy (9.2.0).
-          pip install -r requirements.txt
-          pip install pytest==9.2.0
+          # requirements-dev.txt = -r requirements.txt (phụ thuộc chạy app) + pytest +
+          # playwright; pytest KHÔNG nằm trong requirements.txt.
+          pip install -r requirements-dev.txt
+
+      # Tải Chromium + thư viện hệ thống để hai test bố cục 375 px chạy thật (nếu thiếu
+      # bước này, tests/test_chat_mobile_layout.py tự bỏ qua và CI vẫn xanh nhưng không canh).
+      - name: Cài Chromium cho Playwright
+        run: playwright install --with-deps chromium
 
       - name: Tạo database webchat_db_test
         run: |
