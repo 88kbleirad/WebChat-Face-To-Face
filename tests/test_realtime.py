@@ -433,6 +433,84 @@ def test_http_write_is_broadcast_to_socket_peer(client, socket_factory):
     assert _last(sock_a, "message:new")["message"]["id"] == message_id
 
 
+# --------------------------------------------------------------------------- #
+# Đăng xuất / đổi mật khẩu: socket cũ phải chết ngay
+# --------------------------------------------------------------------------- #
+def _logged_pair(socket_factory, an, binh):
+    """Hai Flask client + hai socket đã vào room, trả về cả bốn thứ."""
+    client_a = webapp.app.test_client()
+    client_b = webapp.app.test_client()
+    assert _login(client_a, "a@example.com").status_code == 302
+    assert _login(client_b, "b@example.com").status_code == 302
+    sock_a = socket_factory(client_a)
+    sock_b = socket_factory(client_b)
+    assert "ready" in _names(_join(sock_a, binh["id"]))
+    assert "ready" in _names(_join(sock_b, an["id"]))
+    return client_a, client_b, sock_a, sock_b
+
+
+def test_logout_kills_open_socket(socket_factory):
+    """Đăng xuất bằng HTTP ngắt ngay socket đang mở của chính người đó.
+
+    Không ngắt thì tab cũ vẫn nhận tin mới sau khi phiên HTTP đã bị xoá, và mở lại trang
+    bằng cùng cookie vẫn thấy hội thoại.
+    """
+    an, binh = _pair()
+    client_a, client_b, sock_a, sock_b = _logged_pair(socket_factory, an, binh)
+    import realtime  # noqa: PLC0415 — chỉ tồn tại sau khi bật WebSocket
+
+    assert _sent_via_http(client_b, an["id"], "trước khi đăng xuất").status_code == 201
+    assert _last(sock_a, "message:new")["message"]["body"] == "trước khi đăng xuất"
+
+    resp = client_a.post("/logout", data={"csrf_token": _csrf(client_a, "/")})
+    assert resp.status_code == 302
+
+    # Server đã bỏ socket khỏi sổ và khỏi mọi room: đây là phần có thẩm quyền.
+    assert realtime._rooms_of_user(an["id"]) == set()
+    # Transport bị server đóng theo -> client biết và không gửi được gì nữa.
+    assert sock_a.is_connected() is False
+    with pytest.raises(RuntimeError):
+        sock_a.emit("typing", {"peer_id": binh["id"]})
+    # Phiên HTTP đã xoá: mở socket mới bằng cookie cũ cũng bị từ chối.
+    assert client_a.get(f"/chat/{binh['id']}").status_code == 302
+    assert socket_factory(client_a).is_connected() is False
+    # Người kia không bị ảnh hưởng.
+    assert _sent_via_http(client_b, an["id"], "sau khi A đăng xuất").status_code == 201
+    assert _last(sock_b, "message:new")["message"]["body"] == "sau khi A đăng xuất"
+
+
+def test_password_change_kills_open_socket(socket_factory):
+    """Đổi mật khẩu ngắt mọi socket cũ, nhưng phiên vừa đổi vẫn dùng được ngay.
+
+    Đổi mật khẩu nghĩa là "đăng xuất mọi nơi khác": nếu socket cũ sống sót, kẻ đã chiếm
+    được phiên vẫn đọc tiếp tin mới sau khi chủ tài khoản đổi mật khẩu.
+    """
+    an, binh = _pair()
+    client_a, _client_b, sock_a, sock_b = _logged_pair(socket_factory, an, binh)
+    import realtime  # noqa: PLC0415 — chỉ tồn tại sau khi bật WebSocket
+
+    resp = client_a.post(
+        "/password",
+        data={
+            "csrf_token": _csrf(client_a, "/"),
+            "current_password": PASSWORD,
+            "new_password": "matkhaumoi456",
+            "confirm_password": "matkhaumoi456",
+        },
+    )
+    assert resp.status_code == 302
+
+    assert realtime._rooms_of_user(an["id"]) == set()
+    assert sock_a.is_connected() is False
+    with pytest.raises(RuntimeError):
+        sock_a.emit("typing", {"peer_id": binh["id"]})
+
+    # Phiên vừa đổi nhận ``session_version`` mới nên không bị văng ra.
+    assert socket_factory(client_a).is_connected() is True
+    # Socket của người khác không liên quan.
+    assert sock_b.is_connected() is True
+
+
 def test_polling_still_works_without_socket(client):
     """Không mở socket: ``GET /api/messages`` vẫn trả tin mới như trước."""
     an, binh = _pair()
