@@ -1,0 +1,50 @@
+# Kiểm thử
+
+```bash
+pip install -r requirements-dev.txt   # gồm -r requirements.txt, cộng pytest + playwright
+playwright install chromium           # Chromium cho các test trình duyệt (375 px, WebSocket, ảnh)
+export DB_NAME=webchat_db_test        # Windows: set DB_NAME=webchat_db_test
+pytest -q
+```
+
+Test tự dựng cơ sở dữ liệu test từ `schema.sql`, `TRUNCATE` giữa các test, và **từ chối chạy** khi
+`DB_NAME=webchat_db`. Máy chưa có Playwright/Chromium thì các test trình duyệt tự bỏ qua (skip);
+CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4 lẫn Chromium nên chúng chạy thật ở đó.
+
+## File test canh gì
+
+| File | Canh gì |
+|---|---|
+| `test_app_config.py` | Cấu hình bảo mật: khoá phiên, chế độ debug, cookie, giới hạn thân request |
+| `test_chat_features.py` | Chat: đã đọc/chưa đọc, hộp thư, đang nhập, trả lời, sửa |
+| `test_chat_mobile_layout.py` | Bố cục 375 px thanh “Đã ghim” bằng Chromium thật (tràn ngang, nút “Gửi”, bề rộng chip) |
+| `test_concurrency.py` | 10 thread gửi tin nhắn: không mất dữ liệu, không rò connection |
+| `test_connection_errors.py` | Lỗi kết nối: `DatabaseConnectionError` tiếng Việt, không lộ mật khẩu |
+| `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |
+| `test_db_pool.py` | Pool kết nối: tái sử dụng, giới hạn kích thước, hợp đồng lỗi |
+| `test_friend_requests.py` | Bạn bè: gửi/chấp nhận/từ chối lời mời, danh sách, gợi ý |
+| `test_images.py` | Ảnh (server): magic bytes, đổi đuôi html/svg/php, quá trần, người lạ/bị chặn, CSRF, header `/media`, traversal, lỗi DB, sửa/trả lời/tìm kiếm/inbox, migration 004 |
+| `test_images_browser.py` | Ảnh (Chromium 2 context): nhận tức thì qua WebSocket (0 poll), 375 px, thu hồi xoá file |
+| `test_input_hardening.py` | Đầu vào sai kiểu ở mọi bề mặt (query, `reply_to`, đăng ký, hồ sơ, mật khẩu, thân tin, CSRF) với `[1, 2]`, `true`, `1.5`, `1e999`, NUL, chuỗi quá dài: `400`, không ghi dòng nào |
+| `test_login_rate_limit.py` | Giới hạn tần suất đăng nhập/đăng ký/gửi tin/tìm kiếm |
+| `test_login_redirect.py` | Chặn open redirect ở `/login` (`next` chỉ là đường dẫn nội bộ) |
+| `test_messages.py` | Tầng tin nhắn: gửi, đọc theo cặp, phân trang theo id, kiểm tra dữ liệu |
+| `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql` |
+| `test_new_features.py` | Chặn người dùng, tìm người dùng, ghim tin (IDOR ghim, trần 5 tin với 12 luồng, race chặn ↔ lời mời, XSS trong tên/nội dung) |
+| `test_perf_index.py` | Index ở mức 10 000 tin: truy vấn theo ngày/cặp phải dùng index, không filesort |
+| `test_poll_queries.py` | Tối ưu truy vấn: ngữ cảnh hội thoại 1 câu, mỗi lần poll ≤ 3 câu |
+| `test_reactions.py` | Cảm xúc: một emoji/người/tin, tin đã thu hồi, hội thoại khác, emoji ngoài danh sách |
+| `test_realtime.py` | WebSocket phía server (`SocketIOTestClient`): Origin/phiên/room, mọi broadcast, payload sai kiểu, polling dự phòng, logout/đổi mật khẩu ngắt socket, badge |
+| `test_realtime_browser.py` | WebSocket trong Chromium thật: transport `websocket` + 0 poll, fallback khi thiếu client, badge tức thời |
+| `test_reply_to.py` | Hợp đồng `reply_to` của API gửi tin: chỉ nhận số nguyên thật |
+| `test_resources.py` | Tài nguyên: không rò connection, trả connection về pool khi có exception |
+| `test_safety.py` | Bộ test từ chối chạy trên database thật `webchat_db` |
+| `test_schema.py` | `schema.sql`: idempotent, bảng, cột, kiểu, index, khoá ngoại, charset utf8mb4 |
+| `test_security.py` | SQL injection qua mọi tham số không làm hỏng dữ liệu |
+| `test_stats.py` | Số liệu thống kê dashboard: tổng quan, lọc theo ngày, kích thước bảng |
+| `test_test_db_script.py` | `test_db.py` (script kiểm thử thủ công) chạy đúng trên database test |
+| `test_users.py` | Tầng người dùng: tạo tài khoản, chuẩn hoá email, lưu hồ sơ |
+| `test_vulnerabilities.py` | Các lỗ hổng đã bịt: dashboard theo email, open redirect, `session_version`, header/CSP + nonce, 413, IDOR sửa/thu hồi tin, race lời mời 25 vòng, hash giả chống lộ email qua thời gian |
+| `test_webapp.py` | Đầu-cuối qua Flask test_client: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu hộp thư → huỷ kết bạn → đổi mật khẩu; thân JSON không phải object ⇒ `400` (không `500`) ở gửi, sửa và cảm xúc |
+
+`test_db.py` (gốc repo) là script smoke chạy tay, không phải một phần của `pytest -q`.
