@@ -1,0 +1,59 @@
+# Cơ sở dữ liệu
+
+## Bảng
+
+`schema.sql` tạo database `webchat_db` và **8 bảng** (bảng mới nhất là `message_attachments`):
+
+- `users` — tài khoản (`email` duy nhất, `password_hash`, `role` ENUM(`user`/`admin`)), hồ sơ,
+  `is_onboarded`, `last_seen_at` (chỉ ghi nhiều nhất một lần mỗi 30 giây),
+  `session_version` (tăng mỗi lần đổi mật khẩu; cookie phiên mang `sv`, lệch là bị đăng xuất).
+- `friend_requests` — một dòng cho mỗi cặp (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, hai id đều là khoá ngoại.
+- `messages` — `user_a_id < user_b_id` (CHECK) nên mỗi cặp luôn dùng chung một cuộc trò chuyện,
+  `reply_to_id` là khoá ngoại trỏ về chính bảng, `edited_at`, `deleted_at` (xoá mềm),
+  `pinned_at` (NULL = chưa ghim; thu hồi tin thì đặt lại NULL).
+- `message_attachments` — **một ảnh cho mỗi tin**: `message_id` là khoá chính **và** khoá ngoại trỏ
+  `messages` (`ON DELETE CASCADE`), `storage_name` (tên file do server sinh), `mime`, `byte_size`,
+  `created_at`. Thu hồi tin thì dòng này bị xoá cùng và file trên đĩa bị xoá trong `app.py`
+  (xem [images.md](images.md)).
+- `user_blocks` — `(blocker_id, blocked_id)` là khoá chính, FK `ON DELETE CASCADE`, CHECK không tự
+  chặn mình; chặn một chiều nhưng hiệu ứng hai chiều (lời mời, gợi ý, tìm kiếm), hộp thư chỉ của
+  người chặn bị ẩn.
+- `chat_states` — theo từng người và người bạn: `last_read_message_id` (đếm tin chưa đọc, “Đã xem”).
+- `message_reactions` — một dòng cho mỗi người và mỗi tin (`PRIMARY KEY (message_id, user_id)`), nên
+  chính cơ sở dữ liệu chặn trùng khi ai đó đổi emoji; `emoji` chỉ nhận giá trị trong
+  `db.VALID_REACTIONS` và chỉ hai người trong cuộc trò chuyện được thả. Thu hồi tin thì xoá các dòng này.
+- `typing_state` — một dòng cho mỗi người với `typing_at`; quá vài giây (6 giây) thì coi như hết hiệu lực.
+
+## Index
+
+Index phủ cặp trò chuyện (`user_a_id, user_b_id, id`), lọc theo ngày (`created_at`), người gửi,
+tin được trả lời và tra cứu tin chưa đọc.
+
+## Pool kết nối và chi phí truy vấn
+
+Kết nối lấy từ một pool nhỏ (`db.POOL_SIZE`, reset khi trả về); một lần poll `/api/messages` đầy đủ
+chỉ chạy tối đa 3 câu lệnh (người dùng của phiên + ngữ cảnh trò chuyện gộp + tin nhắn/tin mới gộp),
+và nhịp tim chỉ ghi khi `last_seen_at` đã cũ hơn 30 giây.
+
+## Migrations
+
+`schema.sql` viết cho cơ sở dữ liệu **mới**. Nếu đã có `webchat_db` tạo bằng bản cũ, chạy các file
+trong `migrations/` thay vì xoá dữ liệu:
+
+| File | Thêm gì |
+|---|---|
+| `001_add_users_role.sql` | cột `users.role` |
+| `002_add_message_reactions.sql` | bảng `message_reactions` |
+| `003_blocks_pins_session_version.sql` | `users.session_version`, `messages.pinned_at`, bảng `user_blocks` |
+| `004_message_attachments.sql` | bảng `message_attachments` (ảnh chat) — không sửa cột/bảng cũ |
+
+Thứ tự chạy 001 → 004. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
+(MariaDB có `ADD COLUMN IF NOT EXISTS`, MySQL 8 thì không, nên cột được kiểm qua `information_schema`
+rồi `PREPARE`/`EXECUTE`; bảng dùng `CREATE TABLE IF NOT EXISTS`).
+
+**Nâng cấp từ bản cũ:** migration `003` thêm `users.session_version`, `messages.pinned_at` và bảng
+`user_blocks`. Sau khi chạy, **mọi phiên đăng nhập cũ bị đăng xuất đúng một lần** (cookie cũ không
+có `sv` nên không khớp `session_version`) — hãy đăng nhập lại. Migration `004` chỉ thêm bảng mới nên
+không ảnh hưởng phiên hay dữ liệu tin nhắn cũ.
+
+Kiểm thử lược đồ/migration: [testing.md](testing.md) (`tests/test_schema.py`, `tests/test_migration.py`).
