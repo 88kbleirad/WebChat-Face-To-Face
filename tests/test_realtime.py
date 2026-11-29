@@ -25,6 +25,7 @@ PASSWORD = "matkhau123"
 ORIGIN = "http://localhost"  # origin mà Flask test_client dùng
 FOREIGN_ORIGIN = "https://evil.example"
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
+_ABSENT = object()  # "thuộc tính chưa tồn tại" khi chụp trạng thái server dùng chung
 
 
 # --------------------------------------------------------------------------- #
@@ -51,9 +52,24 @@ def origins():
 
 @pytest.fixture()
 def socket_factory(origins):
-    """Tạo ``SocketIOTestClient`` mang cookie phiên của một Flask test_client."""
+    """Tạo ``SocketIOTestClient`` mang cookie phiên của một Flask test_client.
+
+    ``SocketIOTestClient`` không chỉ *bắt* packet: nó **gắn đè** ``_send_packet`` /
+    ``_send_eio_packet`` lên ``realtime.socketio.server`` (đối tượng dùng chung cho cả
+    tiến trình) và tắt ``async_handlers`` để xử lý đồng bộ. Không trả lại nguyên trạng thì
+    mọi socket **thật** mở sau đó sẽ không nhận được packet chào: handshake treo, trang chat
+    rơi về vòng poll — đúng lỗi làm CI đỏ ở ``tests/test_realtime_browser.py`` (file này chạy
+    trước nên để lại patch).
+    """
     import realtime  # noqa: PLC0415 — chỉ tồn tại sau khi bật WebSocket
     from flask_socketio import SocketIOTestClient  # noqa: PLC0415
+
+    server = realtime.socketio.server
+    saved = {
+        name: vars(server).get(name, _ABSENT)
+        for name in ("_send_packet", "_send_eio_packet", "async_handlers")
+    }
+    saved_eio_async = vars(server.eio).get("async_handlers", _ABSENT)
 
     def make(flask_client=None, origin=ORIGIN):
         headers = {} if origin is None else {"Origin": origin}
@@ -61,7 +77,18 @@ def socket_factory(origins):
             webapp.app, realtime.socketio, headers=headers, flask_test_client=flask_client
         )
 
-    return make
+    try:
+        yield make
+    finally:
+        for name, value in saved.items():
+            if value is _ABSENT:
+                vars(server).pop(name, None)  # bỏ ghi đè -> dùng lại phương thức của lớp
+            else:
+                setattr(server, name, value)
+        if saved_eio_async is _ABSENT:
+            vars(server.eio).pop("async_handlers", None)
+        else:
+            server.eio.async_handlers = saved_eio_async
 
 
 def _csrf(client, path):
