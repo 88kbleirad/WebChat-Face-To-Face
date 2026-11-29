@@ -77,6 +77,14 @@
       .catch(function () { /* mất mạng: giữ nguyên badge cũ */ });
   }
 
+  // Realtime: server đẩy số vừa đổi (`badge` event) -> vẽ ngay, không chờ nhịp 10 giây.
+  // Nhịp dưới đây vẫn chạy làm lưới an toàn (mất sự kiện, trang không mở được socket).
+  window.webchatApplyBadge = function (data) {
+    if (!data) return;
+    if (typeof data.pending === "number") showCount(notifBadge, data.pending);
+    if (typeof data.unread === "number") showCount(unreadBadge, data.unread);
+  };
+
   // ---------- Heartbeat: giữ "đang hoạt động" đúng ----------
   function beat() {
     fetch("/api/presence", {

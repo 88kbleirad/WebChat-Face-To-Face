@@ -17,7 +17,7 @@ vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib.
 | Chặn | `/blocked` + nút “Chặn” (có hộp xác nhận) trên thẻ bạn và trang chat: bảng `user_blocks`, huỷ kết bạn, ẩn hai chiều khỏi gợi ý/tìm kiếm, hộp thư của **người chặn** bỏ qua người bị chặn; lời mời bị từ chối với cùng một thông báo để không lộ ai chặn ai; tin nhắn cũ vẫn giữ |
 | Ghim tin | `messages.pinned_at`, tối đa 5 tin/hội thoại, cả hai bên ghim được; thanh “Đã ghim” tự cập nhật theo polling, bấm một mục thì cuộn tới tin; thu hồi tin thì bỏ ghim |
 | Realtime | Tin nhắn, sửa/thu hồi, cảm xúc, ghim, “đang nhập”, “đã xem”, “đang hoạt động” tới ngay qua **WebSocket** (Flask-SocketIO, chế độ `threading`); mất kết nối thì tự quay lại vòng poll 2 giây, mọi API `/api/*` vẫn nguyên vẹn làm đường dự phòng |
-| Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng poll mỗi 10 giây |
+| Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng cập nhật **ngay** qua socket (nhịp poll 10 giây giữ làm lưới an toàn) |
 | Chat | Trò chuyện một-một lưu trong `messages`: trả lời kèm trích dẫn, sửa, thu hồi (xoá mềm, xoá nội dung), tải tin cũ hơn, tìm trong cuộc trò chuyện, mốc “Đã xem”, báo “đang nhập...”, nhịp tim báo “đang hoạt động” |
 | Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
 | Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`, áp dụng trước lần vẽ đầu tiên |
@@ -90,7 +90,7 @@ ADMIN_EMAILS=ban@example.com python app.py     # .env: ADMIN_EMAILS=ban@example.
 | POST | `/api/messages/<peer_id>/read` | Đánh dấu đã đọc cuộc trò chuyện |
 | POST | `/api/typing/<peer_id>` | Tín hiệu “đang nhập...” |
 | POST | `/api/presence` | Nhịp tim báo đang hoạt động |
-| GET | `/api/notifications/count` | `{pending, unread}` cho huy hiệu trên thanh điều hướng |
+| GET | `/api/notifications/count` | `{pending, unread}` cho huy hiệu trên thanh điều hướng (lưới an toàn 10 giây; bình thường server đẩy số mới qua sự kiện socket `badge`) |
 | GET | `/dashboard` | Thống kê cơ sở dữ liệu, chỉ email trong `ADMIN_EMAILS`, lọc theo `start_date`, `end_date` (tối đa 366 ngày); chỉ số liệu tổng hợp |
 
 Thân JSON: mọi route nhận thân (gửi, sửa, cảm xúc) đều đọc bằng `app._json_object()`, hàm này
@@ -141,8 +141,17 @@ khẩu hoặc đăng xuất thì socket của người đó bị ngắt ngay.
 **Server gửi → client**: `ready` (`{user_id, peer_id}` sau khi vào room), `message:new`
 (`{message}`), `message:updated` (`{message, pinned}` — sửa/thu hồi/cảm xúc/ghim), `read`
 (`{user_id, last_read_id}`), `typing` (`{user_id, typing}`), `presence` (`{user_id, online}`),
-`conversation:closed` (`{reason: "blocked"}` khi bị chặn giữa chừng), `error`
+`conversation:closed` (`{reason: "blocked"}` khi bị chặn giữa chừng), `badge`
+(`{pending?}`/`{unread?}` — chỉ trường vừa đổi; xem mục huy hiệu bên dưới), `error`
 (`{event, error, retry?}` — payload sai/hết hạn mức thì chỉ trả lỗi, **không** ngắt kết nối).
+
+**Huy hiệu trên thanh điều hướng** (lời mời kết bạn + tin chưa đọc) đi qua đúng socket đó: khi một
+tin được gửi tới bạn, khi bạn đọc ở một tab khác, khi có lời mời kết bạn hoặc bạn chặn/bỏ chặn ai,
+server phát `badge` cho **mọi tab** của bạn (`realtime.broadcast_badge` → `_emit_to_user`), nên huy
+hiệu đổi ngay thay vì chờ nhịp HTTP. Trang chat dùng socket sẵn có của nó; các trang khác mở một
+socket nhỏ trong `templates/base.html` (bỏ qua khi đã ở trang chat). Nhịp `GET
+/api/notifications/count` mỗi 10 giây trong `static/app.js` vẫn giữ: mất sự kiện hay không mở được
+socket thì huy hiệu vẫn đúng sau tối đa 10 giây.
 
 Mọi sự kiện ghi gọi **đúng hàm dịch vụ** mà route HTTP dùng (`app._api_*`), nên quyền, kiểm tra kiểu,
 hạn mức và thông báo lỗi giống hệt HTTP; phần phát sự kiện cũng nằm trong đó nên gửi bằng HTTP hay
@@ -167,7 +176,8 @@ nhận tức thì và các tín hiệu. Vì vậy trang chat vẫn chạy đủ 
   worker đếm riêng, giới hạn thực tế nhân theo số worker; muốn chia sẻ đúng thì phải dùng Redis.
   Bộ đếm có trần `ratelimit.MAX_KEYS` (50 000 khoá, bỏ khoá ít dùng nhất) nên đổi email/IP liên tục
   không làm phình bộ nhớ.
-- **WebSocket chạy chế độ `threading` (một tiến trình).** Room của Socket.IO nằm trong RAM: chạy
+- **WebSocket chạy chế độ `threading` (một tiến trình).** Room của Socket.IO và danh sách kết nối
+  đang mở (dùng cho `message:new`, `badge`, ngắt khi đăng xuất) đều nằm trong RAM: chạy
   nhiều worker thì hai người có thể rơi vào hai worker khác nhau và **không** thấy tin của nhau —
   phải thêm `message_queue` (Redis) và sticky session, hoặc giữ `--workers 1`. Không dùng
   eventlet/gevent vì phải monkey-patch cả `mysql-connector`/`pandas`/`matplotlib` đang dùng.
