@@ -163,6 +163,18 @@ def _emit_to_room(room: str, event: str, data: dict[str, Any]) -> None:
         socketio.emit(event, data, to=sid)
 
 
+def _emit_to_user(user_id: int, event: str, data: dict[str, Any]) -> None:
+    """Phát một sự kiện cho **mọi tab** của một người, bất kể họ đang mở trang nào.
+
+    Badge không thuộc room hội thoại: người dùng có thể đang ở trang chủ, trang bạn bè hay
+    chat với người khác — mọi tab đều phải nhận cùng một số đếm.
+    """
+    with _clients_lock:
+        sids = [sid for sid, info in _clients.items() if info["user_id"] == int(user_id)]
+    for sid in sids:
+        socketio.emit(event, data, to=sid)
+
+
 # --------------------------------------------------------------------------- #
 # Đọc payload: cùng quy tắc với HTTP (``app._json_object`` + hàm đọc trường)
 # --------------------------------------------------------------------------- #
@@ -245,6 +257,24 @@ def broadcast_presence(user_id: int) -> None:
     """Phát "đang hoạt động" cho mọi hội thoại người này đang mở."""
     for room in sorted(_rooms_of_user(user_id)):
         _emit_to_room(room, "presence", {"user_id": int(user_id), "online": True})
+
+
+def broadcast_badge(
+    user_id: int, *, pending: int | None = None, unread: int | None = None
+) -> None:
+    """Phát số badge vừa đổi cho mọi tab của một người.
+
+    Chỉ gửi trường **thật sự đổi** (``pending`` = lời mời đang chờ, ``unread`` = tin chưa
+    đọc) để không tốn thêm câu COUNT nào; sai số còn lại do nhịp poll 10 giây của
+    ``static/app.js`` sửa (quyết định: badge vẫn đi HTTP, socket chỉ làm nó tức thời).
+    """
+    data: dict[str, Any] = {}
+    if pending is not None:
+        data["pending"] = int(pending)
+    if unread is not None:
+        data["unread"] = int(unread)
+    if data:
+        _emit_to_user(user_id, "badge", data)
 
 
 def _rooms_of_user(user_id: int) -> set[str]:

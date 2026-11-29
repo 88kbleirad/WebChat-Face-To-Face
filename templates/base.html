@@ -89,6 +89,22 @@
 </footer>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>
+{% if g.user %}
+<!-- Badge tức thời: server đẩy số đếm qua socket (realtime.broadcast_badge).
+     Trang chat đã có socket riêng nên dùng chính nó (nhận `badge` trong chat.html);
+     ở đây chỉ mở socket cho các trang còn lại, nếu trang có badge để vẽ. -->
+<script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
+<script nonce="{{ csp_nonce() }}">
+  (function () {
+    if (typeof io !== "function") return;
+    if (document.getElementById("chat-form")) return;  // chat.html tự xử lý
+    if (!document.getElementById("unread-badge") && !document.getElementById("notif-badge")) return;
+    io({ transports: ["websocket", "polling"] }).on("badge", function (data) {
+      if (typeof window.webchatApplyBadge === "function") window.webchatApplyBadge(data);
+    });
+  })();
+</script>
+{% endif %}
 {% block scripts %}{% endblock %}
 </body>
 </html>

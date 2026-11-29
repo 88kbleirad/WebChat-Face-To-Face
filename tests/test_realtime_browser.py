@@ -29,6 +29,9 @@ POLL_MS = 2000  # templates/chat.html: POLL_MS
 POLL_WINDOW_MS = POLL_MS + 700  # cửa sổ quan sát dài hơn một nhịp poll
 SOCKET_TIMEOUT_MS = 15000
 ARRIVAL_TIMEOUT_MS = 6000
+# Badge: `static/app.js` làm mới lúc tải trang rồi mỗi 10 giây, nên mốc 5 giây phân biệt
+# được "server đẩy qua socket" với "nhờ nhịp poll".
+BADGE_DEADLINE_MS = 5000
 
 # Chỉ đếm request POLL (``GET /api/messages/<peer>?after=...``), không đếm POST gửi tin
 # hay POST /read — hai đường đó cố ý vẫn đi qua HTTP.
@@ -230,3 +233,32 @@ def test_browser_falls_back_to_polling_when_socket_client_is_missing(browser, li
     finally:
         context_a.close()
         context_b.close()
+
+
+def test_badge_updates_instantly_on_a_page_without_a_chat_socket(two_contexts, live_server):
+    """A ở trang Bạn bè (không có socket hội thoại): badge hiện **ngay** khi B gửi tin.
+
+    Chỉ việc đẩy qua socket mới thoả được mốc này: ``static/app.js`` làm mới badge lúc tải
+    trang rồi mỗi 10 giây, nên nếu server không đẩy ``badge`` thì tới giây thứ 5 badge vẫn ẩn.
+    """
+    an, binh = _two_friends()
+    context_a, context_b = two_contexts
+    page_a = context_a.new_page()
+    page_b = context_b.new_page()
+
+    _login(page_a, live_server, "a@example.com")
+    page_a.goto(f"{live_server}/friends")
+    page_a.wait_for_load_state("load")
+    assert page_a.evaluate("() => document.getElementById('unread-badge').hidden") is True
+
+    _open_chat(page_b, live_server, "b@example.com", an["id"])
+    page_b.fill("#chat-input", f"tin badge {time.time_ns()}")
+    page_b.click("#send-btn")
+
+    page_a.wait_for_function(
+        """() => {
+             var b = document.getElementById('unread-badge');
+             return !!b && !b.hidden && b.textContent === '1';
+           }""",
+        timeout=BADGE_DEADLINE_MS,
+    )
