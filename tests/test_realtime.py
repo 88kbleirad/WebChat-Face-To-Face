@@ -551,3 +551,68 @@ def test_polling_still_works_without_socket(client):
     assert [m["body"] for m in payload["messages"]] == ["tin qua HTTP"]
     assert payload["pinned"] == []
     assert payload["peer_last_read_id"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Badge tức thời: server đẩy số đếm cho mọi tab của người liên quan
+# --------------------------------------------------------------------------- #
+def test_badge_pushed_to_every_tab_when_a_message_arrives(socket_factory):
+    """B gửi A: **mọi tab** của A nhận ``badge`` số chưa đọc; tab của B thì không."""
+    an, binh = _pair()
+    sockets_a = []
+    for _ in range(2):
+        client_a = webapp.app.test_client()
+        assert _login(client_a, "a@example.com").status_code == 302
+        sock_a = socket_factory(client_a)
+        assert "ready" in _names(_join(sock_a, binh["id"]))
+        sockets_a.append(sock_a)
+
+    client_b = webapp.app.test_client()
+    assert _login(client_b, "b@example.com").status_code == 302
+    sock_b = socket_factory(client_b)
+    assert "ready" in _names(_join(sock_b, an["id"]))
+
+    assert _sent_via_http(client_b, an["id"], "tin mới").status_code == 201
+
+    for sock_a in sockets_a:
+        assert _last(sock_a, "badge") == {"unread": 1}
+    assert "badge" not in _names(sock_b.get_received()), "người gửi không được tự tăng badge"
+
+
+def test_badge_clears_when_reading_from_another_tab(socket_factory):
+    """Đọc ở tab này thì tab kia mất số chưa đọc ngay (không chờ nhịp HTTP 10 giây)."""
+    an, binh = _pair()
+    client_a1 = webapp.app.test_client()
+    client_a2 = webapp.app.test_client()
+    assert _login(client_a1, "a@example.com").status_code == 302
+    assert _login(client_a2, "a@example.com").status_code == 302
+    for _ in range(2):
+        db.send_message(binh["id"], an["id"], "tin chưa đọc")
+
+    sock_a1 = socket_factory(client_a1)
+    sock_a2 = socket_factory(client_a2)
+    assert "ready" in _names(_join(sock_a1, binh["id"]))
+    assert "ready" in _names(_join(sock_a2, binh["id"]))
+    assert db.count_unread(an["id"]) == 2
+
+    assert _post(client_a1, f"/api/messages/{binh['id']}/read", {}).status_code == 200
+
+    assert _last(sock_a1, "badge") == {"unread": 0}
+    assert _last(sock_a2, "badge") == {"unread": 0}
+
+
+def test_friend_request_pushes_pending_badge_without_any_conversation(socket_factory):
+    """Lời mời kết bạn cũng đẩy badge, dù chưa có hội thoại nào để vào room."""
+    an = make_user("a@example.com", "Nguyễn Văn A")
+    chi = make_user("c@example.com", "Lê Thị C")  # chưa kết bạn với A
+    client_an = webapp.app.test_client()
+    assert _login(client_an, "a@example.com").status_code == 302
+    client_chi = webapp.app.test_client()
+    assert _login(client_chi, "c@example.com").status_code == 302
+    sock_an = socket_factory(client_an)
+    sock_chi = socket_factory(client_chi)
+
+    assert _post(client_an, f"/friend-request/{chi['id']}", {}).status_code == 302
+
+    assert _last(sock_chi, "badge") == {"pending": 1}
+    assert "badge" not in _names(sock_an.get_received()), "người gửi lời mời không bị đổi badge"

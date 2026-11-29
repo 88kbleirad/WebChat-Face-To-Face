@@ -901,6 +901,7 @@ def send_friend_request(user_id: int):
     except ValueError as e:
         flash(str(e), "error")
     else:
+        realtime.broadcast_badge(user_id, pending=db.count_pending_requests(user_id))
         flash("Đã gửi lời mời kết bạn.", "success")
     return redirect(_back("home_page"))
 
@@ -910,6 +911,7 @@ def send_friend_request(user_id: int):
 def accept_friend_request(request_id: int):
     """Chấp nhận lời mời kết bạn (chỉ người nhận)."""
     if db.accept_friend_request(g.user["id"], request_id):
+        realtime.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
         flash("Đã chấp nhận lời mời kết bạn.", "success")
     else:
         flash("Không tìm thấy lời mời đang chờ để chấp nhận.", "error")
@@ -921,6 +923,7 @@ def accept_friend_request(request_id: int):
 def reject_friend_request(request_id: int):
     """Từ chối lời mời kết bạn (chỉ người nhận)."""
     if db.reject_friend_request(g.user["id"], request_id):
+        realtime.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
         flash("Đã từ chối lời mời kết bạn.", "success")
     else:
         flash("Không tìm thấy lời mời đang chờ để từ chối.", "error")
@@ -957,6 +960,8 @@ def block_user(user_id: int):
         if blocked:
             # Đá hai bên khỏi room WebSocket: người bị chặn không được thấy tin mới nữa.
             realtime.close_conversation(g.user["id"], user_id)
+            # Tin của người vừa chặn không còn được tính là chưa đọc.
+            realtime.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
         flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
     return redirect(_back("friends_page"))
 
@@ -974,6 +979,8 @@ def unblock_user(user_id: int):
     except ValueError as e:
         flash(str(e), "error")
     else:
+        if removed:
+            realtime.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
         flash("Đã bỏ chặn." if removed else "Người này không nằm trong danh sách chặn.", "success")
     return redirect(_back("blocked_page"))
 
@@ -1273,6 +1280,7 @@ def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
     created = db.get_message(message_id)
     payload = {"status": "success", "message": _message_json(created)}
     realtime.broadcast_message_new(user_id, peer_id, payload["message"])
+    realtime.broadcast_badge(peer_id, unread=db.count_unread(peer_id))
     return _ok_result(payload, status=201)
 
 
@@ -1425,6 +1433,8 @@ def _api_read(user_id: int, peer_id: int) -> ApiResult:
         return _forbidden_result()
     last_read_id = db.mark_read(user_id, peer_id)
     realtime.broadcast_read(user_id, peer_id, last_read_id)
+    # Tab khác của chính người vừa đọc cũng phải mất số chưa đọc ngay.
+    realtime.broadcast_badge(user_id, unread=db.count_unread(user_id))
     return _ok_result({"status": "success", "last_read_id": last_read_id})
 
 

@@ -91,8 +91,8 @@
 {% endblock %}
 
 {% block scripts %}
-<!-- Client Socket.IO 4.8.1 (MIT) nhúng sẵn trong static/ — cùng origin nên CSP 'self' cho phép -->
-<script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
+<!-- Client Socket.IO 4.8.1 (MIT) nhúng sẵn trong static/ — base.html đã nạp cho mọi trang
+     khi đã đăng nhập (cùng origin nên CSP 'self' cho phép). -->
 <script nonce="{{ csp_nonce() }}">
 // Giao diện dựng bong bóng ở đây phải khớp macro message_bubble trong _macros.html
 (function () {
@@ -652,6 +652,10 @@
     "read": function (data) { applySeen(data.last_read_id); },
     "typing": function (data) { if (data.user_id !== meId) noteTyping(); },
     "presence": function (data) { if (data.user_id !== meId) setOnline(data.online); },
+    // Số badge trên thanh điều hướng do server đẩy (dùng chung hàm với trang khác)
+    "badge": function (data) {
+      if (typeof window.webchatApplyBadge === "function") window.webchatApplyBadge(data);
+    },
     "ready": function () {
       // Server đã cho vào room: giờ mới an toàn để tắt vòng poll.
       realtimeReady = true;
