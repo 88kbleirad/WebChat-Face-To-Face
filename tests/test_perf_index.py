@@ -76,6 +76,9 @@ def _explain(conn, sql: str, params) -> dict:
     scoped_sql = (
         sql.replace("user_blocks", f"`{TEST_DB}`.user_blocks")
         .replace("message_reactions", f"`{TEST_DB}`.message_reactions")
+        # Phải thay tên DÀI trước: "message_attachments" không chứa "messages" nhưng giữ
+        # thứ tự này để sau này thêm bảng có tiền tố trùng cũng không bị thay sai.
+        .replace("message_attachments", f"`{TEST_DB}`.message_attachments")
         .replace("messages", f"`{TEST_DB}`.messages")
         .replace("users", f"`{TEST_DB}`.users")
     )

@@ -5,5 +5,8 @@ __pycache__/
 venv/
 .pytest_cache/
 
+# Ảnh chat (mặc định instance/uploads; đổi bằng UPLOAD_DIR) — không commit vào repo
+instance/
+
 # Tệp nén (VD: frontend (4).zip) không commit vào repo đồ án
 *.zip

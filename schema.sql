@@ -83,6 +83,19 @@ CREATE TABLE IF NOT EXISTS messages (
   CONSTRAINT chk_messages_pair_order CHECK (user_a_id < user_b_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Ảnh đính kèm của một tin nhắn (hiện tại tối đa MỘT ảnh mỗi tin).
+-- Tên file do server sinh (uuid + đuôi suy từ magic bytes), không bao giờ dùng tên client gửi.
+-- Thu hồi tin thì dòng này bị xoá (FK CASCADE) và file trên đĩa bị xoá trong app.
+CREATE TABLE IF NOT EXISTS message_attachments (
+  message_id   INT PRIMARY KEY,
+  storage_name VARCHAR(120) NOT NULL,
+  mime         VARCHAR(32)  NOT NULL,
+  byte_size    INT NOT NULL,
+  created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_message_attachments_message
+    FOREIGN KEY (message_id) REFERENCES messages (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Cảm xúc cho tin nhắn: mỗi người chỉ có MỘT cảm xúc cho mỗi tin nhắn, nên khoá chính
 -- (message_id, user_id) vừa chống trùng tự nhiên vừa cho phép "thả emoji khác = đổi".
 -- Chỉ hai người trong hội thoại được thả (db.set_reaction kiểm tra), nên mỗi tin tối đa 2 dòng.

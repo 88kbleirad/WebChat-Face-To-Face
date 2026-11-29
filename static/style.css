@@ -414,6 +414,16 @@ textarea { resize: vertical; }
   border: 1px solid var(--border);
 }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
+
+/* Ảnh trong bong bóng: không bao giờ rộng quá khung, kể cả màn 375 px. */
+.msg-image {
+  display: block;
+  max-width: min(100%, 420px);
+  height: auto;
+  border-radius: 10px;
+  margin: 2px 0 6px;
+  background: rgba(0, 0, 0, .08);
+}
 .msg .meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
 .msg-me { align-self: flex-end; background: var(--accent); color: var(--accent-fg); border-color: transparent; }
 .msg-me .meta { color: var(--accent-fg); opacity: .75; }

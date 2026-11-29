@@ -19,6 +19,7 @@ vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib.
 | Realtime | Tin nhắn, sửa/thu hồi, cảm xúc, ghim, “đang nhập”, “đã xem”, “đang hoạt động” tới ngay qua **WebSocket** (Flask-SocketIO, chế độ `threading`); mất kết nối thì tự quay lại vòng poll 2 giây, mọi API `/api/*` vẫn nguyên vẹn làm đường dự phòng |
 | Hộp thư | `/inbox` — mỗi cuộc trò chuyện một dòng: tin cuối, thời gian, số tin chưa đọc, chấm “đang hoạt động”; huy hiệu trên thanh điều hướng cập nhật **ngay** qua socket (nhịp poll 10 giây giữ làm lưới an toàn) |
 | Chat | Trò chuyện một-một lưu trong `messages`: trả lời kèm trích dẫn, sửa, thu hồi (xoá mềm, xoá nội dung), tải tin cũ hơn, tìm trong cuộc trò chuyện, mốc “Đã xem”, báo “đang nhập...”, nhịp tim báo “đang hoạt động” |
+| Ảnh | Gửi ảnh trong chat 1-1: chỉ png/jpeg/gif/webp kiểm bằng **nội dung**, tối đa 5 MiB và 30 ảnh/5 phút; ảnh chỉ hai người trong hội thoại tải được qua `/media/<id>`; thu hồi tin thì xoá file |
 | Cảm xúc | Reaction emoji trên từng tin nhắn (`message_reactions`): mỗi người **một** cảm xúc cho mỗi tin (thả emoji khác là đổi, bấm lại chính nó là bỏ), chip hiện emoji + số người, thu hồi tin thì cảm xúc biến mất, và cảm xúc **không** tính vào số tin chưa đọc |
 | Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`, áp dụng trước lần vẽ đầu tiên |
 | Dashboard | **Chỉ email trong `ADMIN_EMAILS`** (không dựa vào `users.role`): thẻ số liệu, số tin theo ngày, người gửi nhiều tin nhất, kích thước bảng lấy từ `information_schema` (matplotlib vẽ ở server → PNG base64), khoảng lọc tối đa **366 ngày**. Không hiện nội dung tin: chỉ “[nội dung riêng tư · N ký tự]” (độ dài lấy bằng `CHAR_LENGTH`, `body` không được `SELECT`) |
@@ -162,12 +163,37 @@ và mỗi người có hạn mức riêng `socket:<user_id>` 240 sự kiện/ph�
 nhận tức thì và các tín hiệu. Vì vậy trang chat vẫn chạy đủ chức năng khi socket không mở được —
 `poll()` 2 giây tự bật lại khi `disconnect`/`connect_error`.
 
+## Ảnh trong chat
+
+- **Nhận**: `POST /api/messages/<peer_id>/image` (multipart, trường `image`, CSRF gửi bằng header
+  `X-CSRF-Token`). Chỉ nhận **PNG / JPEG / GIF / WEBP**, kiểm bằng **magic bytes** của nội dung —
+  tên file và đuôi do client gửi bị bỏ qua; SVG/HTML/PHP đổi đuôi `.png` đều bị từ chối (400).
+- **Giới hạn**: mỗi ảnh ≤ **5 MiB** (chỉ route này được nới trần; mọi route khác vẫn 256 KB), và
+  **30 ảnh / 5 phút / người dùng**. Vượt trần request ⇒ 413; quá hạn mức ⇒ 429 kèm `Retry-After`.
+- **Lưu**: `UPLOAD_DIR` (mặc định `instance/uploads/`), tên file do server sinh
+  `<YYYY>/<MM>/<32 hex>.<ext>`, **không** nằm dưới `static/` nên không có URL tĩnh nào chạm tới.
+  Ghi file xong mà giao dịch DB lỗi thì file bị xoá ngay (không để rác).
+- **Phục vụ**: `GET /media/<attachment_id>` — chỉ hai người trong hội thoại **và** còn là bạn bè
+  (bị chặn / huỷ kết bạn ⇒ 404), tin đã thu hồi ⇒ 404. Header: `Content-Type` lấy từ loại đã kiểm,
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`,
+  `Cache-Control: private, no-store`. Tên file trong DB luôn được kiểm lại bằng `realpath` để
+  không đọc ra ngoài `UPLOAD_DIR`.
+- **Thu hồi**: xoá file trên đĩa ngay và xoá dòng `message_attachments`; `/media` trả 404.
+- **Hiển thị**: ảnh đến ngay qua WebSocket (cùng payload `message:new`), dựng bằng `createElement`
+  + `textContent` (không `innerHTML`). Tin chỉ có ảnh có `body = ''` — mọi nơi phân biệt "chỉ có
+  ảnh" với "đã thu hồi" bằng `attachment` / `deleted_at`, **không** bằng `body`. Hộp thư và khung
+  trả lời hiện `📷 Ảnh`; tìm trong hội thoại bằng chữ "ảnh" khớp mọi tin chỉ có ảnh.
+- **Hạn chế**: file **không được re-encode** (không thêm Pillow) nên **EXIF, kể cả toạ độ GPS,
+  được giữ nguyên** trong ảnh gốc. Chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
+  mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
+
 ## Cấu hình triển khai
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `ADMIN_EMAILS` | rỗng | Email được xem `/dashboard`, cách nhau bởi dấu phẩy, so sánh không phân biệt hoa/thường. `users.role` **không** còn dùng cho việc này |
 | `SOCKETIO_ALLOWED_ORIGINS` | suy ra từ `FLASK_HOST`/`FLASK_PORT` | Origin được phép mở WebSocket, cách nhau bởi dấu phẩy (ví dụ `https://chat.example.com`). Kết nối thiếu header `Origin` bị từ chối; chạy thật sau tên miền thì **phải** đặt biến này |
+| `UPLOAD_DIR` | `<repo>/instance/uploads` | Thư mục lưu ảnh chat (ngoài `static/`, không phục vụ trực tiếp); thư mục con `YYYY/MM/` tự tạo. Phải ghi được bởi tiến trình chạy app và nên sao lưu cùng DB |
 | `FLASK_SECRET_KEY` | sinh ngẫu nhiên | Khoá ký cookie phiên. Thiếu, ngắn hơn 16 ký tự hoặc bắt đầu bằng `doi-` thì app **không dừng** mà dùng `secrets.token_hex(32)` cho tiến trình này và ghi cảnh báo — phiên cũ mất khi khởi động lại |
 | `FLASK_DEBUG` | `0` | Chỉ bật dev khi đặt rõ `1`; production không bao giờ bật nhầm |
 | `SESSION_COOKIE_SECURE` | `0` | Đặt `1` khi chạy sau HTTPS (bật cookie `Secure` và header HSTS) |
