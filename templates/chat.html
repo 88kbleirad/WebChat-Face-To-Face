@@ -74,9 +74,11 @@
     <button type="button" class="mini" id="banner-cancel">Huỷ</button>
   </div>
 
-  <form class="composer" id="chat-form">
+<form class="composer" id="chat-form">
     <textarea id="chat-input" rows="2" maxlength="2000"
-              placeholder="Nhập tin nhắn rồi nhấn Enter (Shift + Enter để xuống dòng)…"></textarea>
+              placeholder="Nhập tin nhắn rồi nhấn Enter (Shift + Enter để xuống dòng)..."></textarea>
+    <input type="file" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    <button type="button" class="btn ghost" id="image-btn">Gửi ảnh</button>
     <button type="submit" class="btn" id="send-btn">Gửi</button>
   </form>
 
@@ -159,6 +161,7 @@
       message.deleted ? "1" : "0",
       message.pinned ? "1" : "0",
       String(message.reply_to ? message.reply_to.id : 0),
+      String(message.attachment ? message.attachment.id : 0),
       reactionsKey(message)
     ].join("|");
   }
@@ -167,7 +170,8 @@
     if (node.dataset.signature) return node.dataset.signature;
     var body = node.dataset.deleted === "1" ? "" : node.querySelector(".text").textContent;
     return [node.dataset.sender, body, node.dataset.edited, node.dataset.deleted,
-            node.dataset.pinned || "0", node.dataset.reply, node.dataset.reactions || ""].join("|");
+            node.dataset.pinned || "0", node.dataset.reply, node.dataset.attachment || "0",
+            node.dataset.reactions || ""].join("|");
   }
 
   function bubble(message) {
@@ -180,6 +184,7 @@
     el.dataset.deleted = message.deleted ? "1" : "0";
     el.dataset.pinned = message.pinned ? "1" : "0";
     el.dataset.reply = message.reply_to ? message.reply_to.id : 0;
+    el.dataset.attachment = message.attachment ? message.attachment.id : 0;
     el.dataset.reactions = reactionsKey(message);
     el.dataset.signature = signature(message);
 
@@ -191,9 +196,20 @@
       who.textContent = message.reply_to.sender_id === meId ? "Bạn" : "Họ";
       var quoted = document.createElement("span");
       quoted.className = "reply-text";
-      quoted.textContent = message.reply_to.deleted ? "Tin nhắn đã bị thu hồi" : message.reply_to.body;
+      quoted.textContent = message.reply_to.deleted
+        ? "Tin nhắn đã bị thu hồi"
+        : (message.reply_to.body || (message.reply_to.has_image ? "📷 Ảnh" : ""));
       quote.append(who, quoted);
       el.append(quote);
+    }
+
+    if (message.attachment && !message.deleted) {
+      var image = document.createElement("img");
+      image.className = "msg-image";
+      image.alt = "Ảnh đính kèm";
+      image.loading = "lazy";
+      image.src = "/media/" + message.attachment.id;
+      el.append(image);
     }
 
     var text = document.createElement("div");
@@ -542,6 +558,50 @@
       .catch(function (err) { showError(err.message); })
       .then(function () { sendBtn.disabled = false; input.focus(); });
   });
+
+  // ------------------------------------------------------------------ //
+  // Gửi ảnh: multipart tới /api/messages/<peer>/image (CSRF bằng header).
+  // Phản hồi là cùng một JSON tin nhắn nên dùng lại append() như tin chữ.
+  // ------------------------------------------------------------------ //
+  var imageInput = document.getElementById("image-input");
+  var imageBtn = document.getElementById("image-btn");
+
+  function uploadImage() {
+    var file = imageInput.files && imageInput.files[0];
+    if (!file) return;
+    var data = new FormData();
+    data.append("image", file);
+    imageBtn.disabled = true;
+    // Không dùng call(): FormData cần trình duyệt tự đặt Content-Type (boundary).
+    fetch("/api/messages/" + peerId + "/image", {
+      method: "POST",
+      headers: { "X-CSRF-Token": window.webchatCsrfToken(), Accept: "application/json" },
+      body: data
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; })
+          .then(function (payload) { return { ok: res.ok, payload: payload }; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.payload.message) {
+          showError(result.payload.error || "không gửi được ảnh");
+          return;
+        }
+        errorEl.hidden = true;
+        clearComposeState();
+        append(result.payload.message);
+      })
+      .catch(function (err) { showError(err.message); })
+      .then(function () {
+        imageInput.value = "";
+        imageBtn.disabled = false;
+      });
+  }
+
+  if (imageBtn && imageInput) {
+    imageBtn.addEventListener("click", function () { imageInput.click(); });
+    imageInput.addEventListener("change", uploadImage);
+  }
 
   list.addEventListener("click", function (event) {
     var button = event.target.closest("button");

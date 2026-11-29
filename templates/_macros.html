@@ -108,9 +108,16 @@
       <div class="reply-quote">
         <span class="reply-who">{{ 'Bạn' if message.reply_sender_id == me_id else 'Họ' }}</span>
         <span class="reply-text">
-          {% if message.reply_deleted_at %}Tin nhắn đã bị thu hồi{% else %}{{ message.reply_body }}{% endif %}
+          {% if message.reply_deleted_at %}Tin nhắn đã bị thu hồi
+          {% elif message.reply_body %}{{ message.reply_body }}
+          {% elif message.reply_attachment_id %}📷 Ảnh{% endif %}
         </span>
       </div>
+    {% endif %}
+
+    {% if message.attachment_id and not message.deleted_at %}
+      <img class="msg-image" alt="Ảnh đính kèm" loading="lazy"
+           src="{{ url_for('message_image', attachment_id=message.attachment_id) }}">
     {% endif %}
 
     <div class="text">

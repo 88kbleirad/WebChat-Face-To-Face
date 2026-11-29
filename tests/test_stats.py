@@ -87,6 +87,7 @@ def test_fetch_table_sizes_lists_every_table():
         "friend_requests",
         "messages",
         "message_reactions",
+        "message_attachments",
         "chat_states",
         "typing_state",
         "user_blocks",

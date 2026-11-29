@@ -34,6 +34,7 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 import db  # noqa: E402
 
 TABLES = (
+    "message_attachments",
     "user_blocks",
     "message_reactions",
     "messages",

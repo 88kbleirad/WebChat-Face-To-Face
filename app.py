@@ -32,6 +32,7 @@ import secrets
 import time
 from datetime import date, datetime, timedelta
 from functools import wraps
+from pathlib import Path
 from typing import Any, Callable, NamedTuple
 from urllib.parse import urlparse
 
@@ -43,6 +44,7 @@ import pandas as pd  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from flask import (  # noqa: E402
     Flask,
+    abort,
     flash,
     g,
     jsonify,
@@ -50,6 +52,7 @@ from flask import (  # noqa: E402
     redirect,
     render_template,
     request,
+    send_file,
     session,
     url_for,
 )
@@ -146,6 +149,12 @@ PASSWORD_FAIL_LIMIT = 5  # sai mật khẩu hiện tại 5 lần / 15 phút
 PASSWORD_WINDOW_SECONDS = 900
 SEARCH_LIMIT = 30  # 30 lần tìm / phút / người dùng
 SEARCH_WINDOW_SECONDS = 60
+
+# Ảnh chat: trần riêng cho MỖI ảnh (chỉ route upload được nới; mọi route khác vẫn 256 KB),
+# và hạn mức gửi ảnh riêng để không đốt băng thông bằng ảnh.
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+UPLOAD_LIMIT = 30  # 30 ảnh / 5 phút / người dùng
+UPLOAD_WINDOW_SECONDS = 300
 
 # Hash giả cho email không tồn tại: vẫn băm để thời gian phản hồi không lộ email nào có thật.
 _DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(24))
@@ -396,9 +405,14 @@ def _security_headers(response: Response) -> Response:
 
 @app.errorhandler(413)
 def handle_payload_too_large(error: Any) -> Any:
-    """Thân request vượt :data:`MAX_CONTENT_LENGTH` -> 413 (JSON cho ``/api/*``)."""
+    """Thân request vượt trần của request đó -> 413 (JSON cho ``/api/*``).
+
+    Trần có thể được nới theo từng route (upload ảnh: :data:`IMAGE_MAX_BYTES`), nên thông
+    báo đọc ``request.max_content_length`` thay vì hằng số toàn cục.
+    """
+    limit = request.max_content_length or MAX_CONTENT_LENGTH
     message = (
-        f"Dữ liệu gửi lên quá lớn (tối đa {MAX_CONTENT_LENGTH // 1024} KB). "
+        f"Dữ liệu gửi lên quá lớn (tối đa {limit // 1024} KB). "
         "Hãy rút ngắn nội dung rồi thử lại."
     )
     if request.path.startswith("/api/"):
@@ -509,6 +523,8 @@ def _reply_json(row: dict[str, Any]) -> dict[str, Any] | None:
         "sender_id": int(row["reply_sender_id"]),
         "body": row.get("reply_body") or "",
         "deleted": row.get("reply_deleted_at") is not None,
+        # Tin được trả lời có thể chỉ có ảnh (body rỗng) — khác hẳn "đã thu hồi".
+        "has_image": row.get("reply_attachment_id") is not None,
     }
 
 
@@ -527,9 +543,87 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
         "deleted": row.get("deleted_at") is not None,
         "pinned": row.get("pinned_at") is not None,
         "reply_to": _reply_json(row),
+        # Ảnh đính kèm (None nếu không có); body rỗng + attachment khác "đã thu hồi".
+        "attachment": _attachment_json(row),
         # Tin bị thu hồi không hiện cảm xúc (db.delete_message cũng đã xoá chúng)
         "reactions": _reactions_of(row),
     }
+
+
+def _attachment_json(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh)."""
+    if row.get("attachment_id") is None:
+        return None
+    return {
+        "id": int(row["attachment_id"]),
+        "mime": row.get("attachment_mime") or "",
+        "bytes": int(row.get("attachment_bytes") or 0),
+    }
+
+
+class _ImageTooLarge(Exception):
+    """Ảnh vượt trần :data:`IMAGE_MAX_BYTES` (đọc theo luồng, không tin Content-Length)."""
+
+
+def _sniff_image(head: bytes) -> tuple[str, str] | None:
+    """Nhận diện ảnh bằng **magic bytes**; trả ``(mime, đuôi file)`` hoặc ``None``.
+
+    Chỉ bốn loại: PNG, JPEG, GIF, WEBP. SVG/HTML/PHP (kể cả khi đặt tên ``.png``) đều
+    không khớp chữ ký nào nên bị từ chối.
+    """
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", ".png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", ".jpg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", ".gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return None
+
+
+def _upload_root() -> Path:
+    """Thư mục gốc lưu ảnh: ``UPLOAD_DIR`` hoặc ``<repo>/instance/uploads`` (ngoài static)."""
+    raw = os.getenv("UPLOAD_DIR") or str(Path(app.root_path) / "instance" / "uploads")
+    root = Path(raw).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _store_image(stream: Any, ext: str) -> tuple[str, int]:
+    """Ghi ảnh vào ``<root>/<YYYY>/<MM>/<uuid4>.<ext>``; trả ``(storage_name, số byte)``.
+
+    Tên file do **server** sinh (không dùng tên client gửi, không có ``..``). Đọc theo
+    luồng với trần :data:`IMAGE_MAX_BYTES` để không tin ``Content-Length``.
+
+    Raises:
+        _ImageTooLarge: Dữ liệu vượt trần.
+    """
+    data = stream.read(IMAGE_MAX_BYTES + 1)
+    if len(data) > IMAGE_MAX_BYTES:
+        raise _ImageTooLarge
+    now = datetime.now()
+    storage_name = f"{now:%Y}/{now:%m}/{secrets.token_hex(16)}{ext}"
+    target = _upload_root() / storage_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return storage_name, len(data)
+
+
+def _remove_stored_image(storage_name: str | None) -> None:
+    """Xoá file ảnh (best-effort): lỗi dọn dẹp không được làm hỏng request.
+
+    Không bao giờ xoá ngoài ``_upload_root`` dù ``storage_name`` trong DB bị sửa tay.
+    """
+    if not storage_name:
+        return
+    try:
+        root = _upload_root()
+        target = (root / storage_name).resolve()
+        if target.is_relative_to(root):
+            target.unlink(missing_ok=True)
+    except OSError:  # pragma: no cover — quyền/đĩa hỏng: chỉ cảnh báo
+        logging.getLogger(__name__).warning("Không xoá được ảnh %r", storage_name)
 
 
 def _profile_form(user: dict[str, Any]) -> dict[str, str]:
@@ -1284,6 +1378,103 @@ def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
     return _ok_result(payload, status=201)
 
 
+def _api_send_image(
+    user_id: int, peer_id: int, upload: Any, reply_to: Any = None
+) -> ApiResult:
+    """Nhận một ảnh (multipart): kiểm magic bytes -> ghi file -> ghi DB -> phát realtime.
+
+    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Nếu ghi file xong mà DB lỗi thì file vừa
+    ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
+    """
+    if _friend_or_none(user_id, peer_id) is None:
+        return _forbidden_result()
+    if (limited := _limit_result(f"upload:{user_id}", UPLOAD_LIMIT, UPLOAD_WINDOW_SECONDS)):
+        return limited
+    if upload is None or not getattr(upload, "filename", ""):
+        return _error_result("Thiếu tệp ảnh (trường 'image').")
+
+    head = upload.stream.read(16)
+    upload.stream.seek(0)
+    sniffed = _sniff_image(head)
+    if sniffed is None:
+        return _error_result("Tệp không phải ảnh png/jpeg/webp/gif hợp lệ.")
+    mime, ext = sniffed
+
+    try:
+        reply_to_id = None if reply_to in (None, "") else int(reply_to)
+    except (TypeError, ValueError):
+        return _error_result("reply_to phải là số nguyên.")
+
+    try:
+        storage_name, byte_size = _store_image(upload.stream, ext)
+    except _ImageTooLarge:
+        return _error_result(
+            f"Ảnh quá lớn (tối đa {IMAGE_MAX_BYTES // (1024 * 1024)} MB).", status=413
+        )
+
+    try:
+        message_id = db.send_image_message(
+            user_id, peer_id, storage_name, mime, byte_size, reply_to_id
+        )
+    except BaseException:
+        _remove_stored_image(storage_name)  # DB lỗi -> không để file mồ côi
+        raise
+
+    db.touch_last_seen(user_id)
+    payload = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_new(user_id, peer_id, payload["message"])
+    realtime.broadcast_badge(peer_id, unread=db.count_unread(peer_id))
+    return _ok_result(payload, status=201)
+
+
+@app.post("/api/messages/<int:peer_id>/image")
+@login_required
+def api_send_image(peer_id: int):
+    """JSON gửi một ảnh (multipart, trường ``image``; CSRF gửi bằng header)."""
+    # Chỉ route này được nới trần; mọi route khác giữ MAX_CONTENT_LENGTH 256 KB.
+    # Client phải gửi ``X-CSRF-Token`` bằng header: hook CSRF đọc header trước nên không
+    # parse multipart ở trần cũ.
+    request.max_content_length = IMAGE_MAX_BYTES
+    return _as_response(
+        _api_send_image(
+            g.user["id"], peer_id, request.files.get("image"), request.form.get("reply_to")
+        )
+    )
+
+
+@app.get("/media/<int:attachment_id>")
+@login_required
+def message_image(attachment_id: int):
+    """Phục vụ ảnh đính kèm: chỉ hai người trong hội thoại, và chỉ khi còn là bạn bè.
+
+    Trả **404** cho mọi trường hợp không có quyền (không lộ ảnh có tồn tại hay không),
+    kể cả khi tin đã bị thu hồi hoặc một bên đã chặn bên kia.
+    """
+    row = db.get_attachment(attachment_id)
+    user_id = g.user["id"]
+    if row is None or row.get("deleted_at") is not None:
+        abort(404)
+    if user_id not in (row["user_a_id"], row["user_b_id"]):
+        abort(404)
+    peer_id = row["user_b_id"] if user_id == row["user_a_id"] else row["user_a_id"]
+    if _friend_or_none(user_id, peer_id) is None:  # đã huỷ kết bạn hoặc bị chặn
+        abort(404)
+
+    root = _upload_root()
+    target = (root / str(row["storage_name"])).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        abort(404)
+
+    response = send_file(target, mimetype=str(row["mime"]), conditional=False, max_age=0)
+    # Không cho trình duyệt coi ảnh là tài liệu có thể chạy script; không cache.
+    response.headers["Content-Security-Policy"] = "default-src 'none'"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    suffix = Path(str(row["storage_name"])).suffix
+    response.headers["Content-Disposition"] = f'inline; filename="image{suffix}"'
+    return response
+
+
 @app.post("/api/messages/<int:peer_id>")
 @login_required
 def api_send_message(peer_id: int):
@@ -1325,8 +1516,10 @@ def _api_recall(user_id: int, peer_id: int, message_id: int) -> ApiResult:
     if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
         return limited
 
-    if not db.delete_message(user_id, peer_id, message_id):
+    revoked, storage_name = db.revoke_message(user_id, peer_id, message_id)
+    if not revoked:
         return _error_result("Không tìm thấy tin nhắn của bạn để thu hồi.", status=404)
+    _remove_stored_image(storage_name)  # dọn file ảnh ngay, không để truy cập lại
 
     payload = {
         "status": "success",

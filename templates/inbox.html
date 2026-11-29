@@ -31,7 +31,7 @@
               {% if conversation.last_deleted_at %}
                 <em class="muted">Tin nhắn đã bị thu hồi</em>
               {% else %}
-                {% if conversation.last_sender_id == g.user.id %}<span class="muted">Bạn: </span>{% endif %}{{ conversation.last_body }}
+                {% if conversation.last_sender_id == g.user.id %}<span class="muted">Bạn: </span>{% endif %}{% if conversation.last_body %}{{ conversation.last_body }}{% elif conversation.last_attachment_id %}📷 Ảnh{% endif %}
               {% endif %}
             </div>
           </div>

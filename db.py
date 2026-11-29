@@ -1149,6 +1149,66 @@ def send_message(
         return int(cursor.lastrowid or 0)
 
 
+def send_image_message(
+    sender_id: int,
+    recipient_id: int,
+    storage_name: str,
+    mime: str,
+    byte_size: int,
+    reply_to_id: int | None = None,
+) -> int:
+    """Ghi một tin **chỉ có ảnh** (``body = ''``) + dòng ``message_attachments``.
+
+    File đã được ghi ra đĩa trước khi gọi; nếu hàm này ném lỗi thì phía gọi (``app.py``)
+    xoá file vừa ghi. ``body = ''`` ở đây KHÔNG phải dấu hiệu "đã thu hồi" — mọi nơi phân
+    biệt bằng ``deleted_at`` hoặc ``attachment``.
+
+    Returns:
+        Id tin nhắn vừa tạo.
+
+    Raises:
+        ValueError: Id không hợp lệ, gửi cho chính mình, người nhận không tồn tại, hoặc tin
+            được trả lời không nằm trong chính hội thoại này.
+    """
+    sender_id = _check_positive_int(sender_id, "sender_id")
+    recipient_id = _check_positive_int(recipient_id, "recipient_id")
+    if sender_id == recipient_id:
+        raise ValueError("Không thể tự nhắn tin cho chính mình.")
+    storage_name = _check_str(storage_name, "storage_name", 120)
+    mime = _check_str(mime, "mime", 32)
+    byte_size = _check_positive_int(byte_size, "byte_size")
+    if reply_to_id is not None:
+        reply_to_id = _check_positive_int(reply_to_id, "reply_to_id")
+
+    user_a_id, user_b_id = sorted((sender_id, recipient_id))
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
+        if cursor.fetchone() is None:
+            raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
+        if reply_to_id is not None:
+            cursor.execute(
+                "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
+                (reply_to_id, user_a_id, user_b_id),
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
+        cursor.execute(
+            """
+            INSERT INTO messages (user_a_id, user_b_id, sender_id, body, reply_to_id)
+            VALUES (%s, %s, %s, '', %s)
+            """,
+            (user_a_id, user_b_id, sender_id, reply_to_id),
+        )
+        message_id = int(cursor.lastrowid or 0)
+        cursor.execute(
+            "INSERT INTO message_attachments (message_id, storage_name, mime, byte_size)"
+            " VALUES (%s, %s, %s, %s)",
+            (message_id, storage_name, mime, byte_size),
+        )
+        conn.commit()
+        return message_id
+
+
 # Cảm xúc của một tin được gộp ngay trong câu SQL đọc tin nhắn: một lần polling vẫn chỉ
 # tốn một truy vấn cho phần tin nhắn (không đếm thêm truy vấn riêng cho reaction).
 # Mỗi tin tối đa 2 người thả (``set_reaction`` chỉ cho người trong hội thoại) nên
@@ -1158,10 +1218,25 @@ _REACTION_FIELDS = (
     " FROM message_reactions rx WHERE rx.message_id = m.id) AS reactions_raw"
 )
 
+# Ảnh đính kèm đọc bằng SUBQUERY chứ không JOIN: thêm JOIN vào câu đọc tin làm MySQL
+# đổi kế hoạch sang "Using temporary; Using filesort" (mất idx_messages_room/fk_messages_user_b,
+# tests/test_perf_index.py canh đúng điều này). Subquery theo khoá chính giữ nguyên kế hoạch cũ.
+_ATTACHMENT_FIELDS = (
+    "(SELECT att.message_id FROM message_attachments att WHERE att.message_id = m.id)"
+    " AS attachment_id, "
+    "(SELECT att.mime FROM message_attachments att WHERE att.message_id = m.id)"
+    " AS attachment_mime, "
+    "(SELECT att.byte_size FROM message_attachments att WHERE att.message_id = m.id)"
+    " AS attachment_bytes, "
+    "(SELECT ra.message_id FROM message_attachments ra WHERE ra.message_id = r.id)"
+    " AS reply_attachment_id"
+)
+
 _MESSAGE_FIELDS = (
     "m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, "
     "m.pinned_at, "
     "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at, "
+    f"{_ATTACHMENT_FIELDS}, "
     f"{_REACTION_FIELDS}"
 )
 
@@ -1193,6 +1268,25 @@ def _like_pattern(text: str) -> str:
     """Bọc chuỗi tìm kiếm thành mẫu LIKE và escape % _ \\ của người dùng."""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+#: Nhãn hiển thị của tin chỉ có ảnh (khớp ``templates/_macros.html``). ``body`` của tin ảnh
+#: là chuỗi rỗng nên tìm theo chữ phải khớp thêm nhãn này — tìm "ảnh" ra mọi tin có ảnh.
+IMAGE_LABEL = "Ảnh"
+
+#: Điều kiện tìm kiếm dùng chung cho ``fetch_messages`` và ``fetch_poll_batch``:
+#: body khớp, HOẶC tin có ảnh và nhãn "Ảnh" khớp mẫu tìm. Dùng EXISTS (không JOIN) để câu
+#: chọn id giữ nguyên kế hoạch index.
+_SEARCH_CONDITION = (
+    "(m.body LIKE %s OR (EXISTS (SELECT 1 FROM message_attachments att"
+    " WHERE att.message_id = m.id) AND %s LIKE %s))"
+)
+
+
+def _search_params(query: str) -> list[Any]:
+    """Tham số cho :data:`_SEARCH_CONDITION` (mẫu body, nhãn ảnh, mẫu nhãn)."""
+    pattern = _like_pattern(query)
+    return [pattern, IMAGE_LABEL, pattern]
 
 
 def fetch_messages(
@@ -1228,8 +1322,8 @@ def fetch_messages(
     conditions = ["m.user_a_id = %s", "m.user_b_id = %s"]
     params: list[Any] = [user_a_id, user_b_id]
     if query is not None:
-        conditions.append("m.body LIKE %s")
-        params.append(_like_pattern(query))
+        conditions.append(_SEARCH_CONDITION)
+        params.extend(_search_params(query))
 
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
         if after_id:
@@ -1334,30 +1428,31 @@ def fetch_poll_batch(
         if query == "":
             query = None
 
-    conditions = ["user_a_id = %s", "user_b_id = %s"]
+    conditions = ["m.user_a_id = %s", "m.user_b_id = %s"]
     params: list[Any] = [user_a_id, user_b_id]
     if query is not None:
-        conditions.append("body LIKE %s")
-        params.append(_like_pattern(query))
+        conditions.append(_SEARCH_CONDITION)
+        params.extend(_search_params(query))
     where = " AND ".join(conditions)
+    from_where = f"FROM messages m WHERE {where}"
 
     if after_id:
         messages_sql = (
-            f"SELECT 'new' AS src, id FROM messages WHERE {where} AND id > %s "
-            "ORDER BY id ASC LIMIT %s"
+            f"SELECT 'new' AS src, m.id {from_where} AND m.id > %s "
+            "ORDER BY m.id ASC LIMIT %s"
         )
         messages_params = params + [after_id, limit]
     elif before_id:
         messages_sql = (
-            f"SELECT 'new' AS src, id FROM messages WHERE {where} AND id < %s "
-            "ORDER BY id DESC LIMIT %s"
+            f"SELECT 'new' AS src, m.id {from_where} AND m.id < %s "
+            "ORDER BY m.id DESC LIMIT %s"
         )
         messages_params = params + [before_id, limit]
     else:
-        messages_sql = f"SELECT 'new' AS src, id FROM messages WHERE {where} ORDER BY id DESC LIMIT %s"
+        messages_sql = f"SELECT 'new' AS src, m.id {from_where} ORDER BY m.id DESC LIMIT %s"
         messages_params = params + [limit]
 
-    recent_sql = f"SELECT 'recent' AS src, id FROM messages WHERE {where} ORDER BY id DESC LIMIT %s"
+    recent_sql = f"SELECT 'recent' AS src, m.id {from_where} ORDER BY m.id DESC LIMIT %s"
     recent_params = params + [recent_limit]
 
     # Tin ghim: hai điều kiện hội thoại trần, KHÔNG kèm điều kiện ``query``.
@@ -1409,6 +1504,27 @@ def get_message(message_id: int) -> dict[str, Any]:
     return cast("dict[str, Any]", row)
 
 
+def get_attachment(attachment_id: int) -> dict[str, Any] | None:
+    """Đính kèm + thông tin hội thoại của tin, cho route ``/media/<id>``.
+
+    Trả ``None`` khi không có để route không phân biệt "không tồn tại" với "không có quyền".
+    """
+    attachment_id = _check_positive_int(attachment_id, "attachment_id")
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT a.message_id, a.storage_name, a.mime, a.byte_size,
+                   m.user_a_id, m.user_b_id, m.sender_id, m.deleted_at
+              FROM message_attachments a
+              JOIN messages m ON m.id = a.message_id
+             WHERE a.message_id = %s
+            """,
+            (attachment_id,),
+        )
+        row = cursor.fetchone()
+    return cast("dict[str, Any]", row) if row else None
+
+
 def count_messages(user_id: int, peer_id: int) -> int:
     """Số tin nhắn còn hiển thị giữa hai người (bỏ tin đã thu hồi)."""
     user_a_id, user_b_id = _check_pair(user_id, peer_id)
@@ -1440,14 +1556,19 @@ def edit_message(user_id: int, peer_id: int, message_id: int, body: str) -> bool
     user_a_id, user_b_id = _check_pair(user_id, peer_id)
     message_id = _check_positive_int(message_id, "message_id")
     body = _check_text(body, "body")
-    if body.strip() == "":
-        raise ValueError("Nội dung tin nhắn không được để trống.")
 
     with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
         if not _checked_message_in_pair(
             cursor, message_id, user_a_id, user_b_id, require_active=False
         ):
             return False
+        if body.strip() == "":
+            # Tin chỉ có ảnh được phép có body rỗng; tin chữ thì không.
+            cursor.execute(
+                "SELECT 1 FROM message_attachments WHERE message_id = %s", (message_id,)
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("Nội dung tin nhắn không được để trống.")
         cursor.execute(
             """
             UPDATE messages
@@ -1461,14 +1582,22 @@ def edit_message(user_id: int, peer_id: int, message_id: int, body: str) -> bool
 
 
 def delete_message(user_id: int, peer_id: int, message_id: int) -> bool:
-    """Thu hồi tin nhắn của chính mình trong ĐÚNG hội thoại đã cho.
+    """Thu hồi tin nhắn của chính mình (xoá mềm nội dung) — giữ hợp đồng ``bool``.
 
-    Xoá mềm nội dung, bỏ ghim và xoá luôn cảm xúc của tin. Tin nhắn phải nằm trong cặp
-    ``(user_id, peer_id)`` đã sắp xếp để không thể thu hồi tin của hội thoại khác.
+    Dùng :func:`revoke_message` khi cần biết tên file đính kèm để xoá khỏi đĩa.
+    """
+    revoked, _storage_name = revoke_message(user_id, peer_id, message_id)
+    return revoked
 
-    Returns:
-        True nếu có dòng được thu hồi; False nếu tin không nằm trong hội thoại này,
-        không phải tin của mình, hoặc đã bị thu hồi trước đó.
+
+def revoke_message(
+    user_id: int, peer_id: int, message_id: int
+) -> tuple[bool, str | None]:
+    """Thu hồi tin nhắn; trả ``(đã thu hồi, tên file đính kèm cần xoá)``.
+
+    Xoá mềm nội dung, bỏ ghim, xoá cảm xúc và xoá dòng ``message_attachments`` (FK CASCADE
+    cũng xoá được, nhưng phải đọc ``storage_name`` TRƯỚC để phía gọi xoá tệp trên đĩa).
+    Tin nhắn phải nằm trong cặp ``(user_id, peer_id)`` đã sắp xếp.
 
     Raises:
         ValueError: Id không hợp lệ hoặc hai id trùng nhau.
@@ -1481,7 +1610,13 @@ def delete_message(user_id: int, peer_id: int, message_id: int) -> bool:
         if not _checked_message_in_pair(
             cursor, message_id, user_a_id, user_b_id, require_active=False
         ):
-            return False
+            return False, None
+        cursor.execute(
+            "SELECT storage_name FROM message_attachments WHERE message_id = %s",
+            (message_id,),
+        )
+        attachment = cursor.fetchone()
+        storage_name = str(attachment["storage_name"]) if attachment else None
         cursor.execute(
             """
             UPDATE messages
@@ -1491,10 +1626,11 @@ def delete_message(user_id: int, peer_id: int, message_id: int) -> bool:
             (message_id, actor_id),
         )
         revoked = cursor.rowcount == 1
-        if revoked:  # thu hồi rồi thì cảm xúc không còn nghĩa lý gì
+        if revoked:  # thu hồi rồi thì cảm xúc và ảnh không còn nghĩa lý gì
             cursor.execute("DELETE FROM message_reactions WHERE message_id = %s", (message_id,))
+            cursor.execute("DELETE FROM message_attachments WHERE message_id = %s", (message_id,))
         conn.commit()
-        return revoked
+        return revoked, (storage_name if revoked else None)
 
 
 @_retry_on_deadlock
@@ -1774,6 +1910,7 @@ def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
                    u.learning_language, u.last_seen_at,
                    m.id AS last_message_id, m.sender_id AS last_sender_id,
                    m.body AS last_body, m.created_at AS last_at, m.deleted_at AS last_deleted_at,
+                   att.message_id AS last_attachment_id,
                    (SELECT COUNT(*)
                       FROM messages m2
                      WHERE m2.user_a_id = LEAST(%(me)s, c.peer_id)
@@ -1788,6 +1925,7 @@ def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
                      GROUP BY peer_id) c
               JOIN messages m ON m.id = c.last_id
               JOIN users u ON u.id = c.peer_id
+              LEFT JOIN message_attachments att ON att.message_id = m.id
               LEFT JOIN chat_states cs ON cs.user_id = %(me)s AND cs.peer_id = c.peer_id
              WHERE NOT EXISTS (SELECT 1 FROM user_blocks b
                                 WHERE b.blocker_id = %(me)s AND b.blocked_id = c.peer_id)
