@@ -5,8 +5,9 @@ Lỗi được canh: một tin ghim dài (``.pinned-jump`` có ``white-space: no
 ngang và đẩy nút "Gửi" ra khỏi mép phải màn 375 px.
 
 ``test_client`` của Flask không dựng layout nên không bắt được lỗi này; test ở đây mở
-trình duyệt thật rồi đo hình học. Máy nào thiếu Playwright hoặc Chromium thì test tự
-bỏ qua (skip) chứ không báo lỗi, để bộ test vẫn chạy được ở môi trường khác.
+trình duyệt thật rồi đo hình học. Máy nào thiếu Playwright, cài Playwright hỏng hoặc
+thiếu Chromium thì test tự bỏ qua (skip) chứ không báo lỗi, để bộ test vẫn chạy được ở
+môi trường khác (ví dụ runner CI chỉ cài requirements.txt).
 """
 
 import threading
@@ -62,7 +63,10 @@ def live_server():
 @pytest.fixture()
 def mobile_page():
     """Trang Chromium mới với khung nhìn 375x720 (điện thoại nhỏ)."""
-    sync_api = pytest.importorskip("playwright.sync_api")
+    # pytest >= 9.1 chỉ bỏ qua khi module *thiếu* (ModuleNotFoundError). Cài Playwright
+    # hỏng (ImportError lúc import) cũng là "không có trình duyệt", phải bỏ qua chứ
+    # không làm đỏ CI — nên khai rõ exc_type.
+    sync_api = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
     with sync_api.sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch()

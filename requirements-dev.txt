@@ -1,0 +1,11 @@
+# Phụ thuộc để CHẠY TEST (app chạy thật chỉ cần requirements.txt).
+#
+#   pip install -r requirements-dev.txt
+#   playwright install chromium        # Chromium cho 2 test bố cục 375 px
+#   DB_NAME=webchat_db_test pytest -q
+#
+# pytest KHÔNG nằm trong requirements.txt (file đó chỉ có phụ thuộc của app), nên phần
+# test gom vào đây; ghim đúng bản đang dùng ở máy để số test khớp nhau.
+-r requirements.txt
+pytest==9.2.0
+playwright==1.65.2

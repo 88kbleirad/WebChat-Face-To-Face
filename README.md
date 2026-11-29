@@ -162,7 +162,9 @@ và nhịp tim chỉ ghi khi `last_seen_at` đã cũ hơn 30 giây.
 ## Test cơ sở dữ liệu
 
 ```bash
-export DB_NAME=webchat_db_test    # Windows: set DB_NAME=webchat_db_test
+pip install -r requirements-dev.txt   # gồm -r requirements.txt, cộng pytest + playwright
+playwright install chromium           # Chromium cho 2 test bố cục 375 px
+export DB_NAME=webchat_db_test        # Windows: set DB_NAME=webchat_db_test
 pytest -q
 ```
 
@@ -178,8 +180,9 @@ open redirect (`tests/test_login_redirect.py`), quy tắc khoá phiên khi khở
 (`tests/test_db_pool.py`) và hạn mức truy vấn của một lần poll (`tests/test_poll_queries.py`).
 `tests/test_chat_mobile_layout.py` mở Chromium thật qua Playwright ở khung 375 px để canh thanh
 “Đã ghim”: tin ghim dài không được kéo panel rộng ra (tràn ngang, đẩy nút “Gửi” khỏi màn) và tin ghim
-ngắn phải giữ nguyên bề rộng tự nhiên. Máy chưa có trình duyệt thì test tự bỏ qua — chạy được bằng
-`pip install playwright && playwright install chromium`.
+ngắn phải giữ nguyên bề rộng tự nhiên. Máy chưa có trình duyệt thì test tự bỏ qua; muốn chạy đủ thì
+cài `requirements-dev.txt` rồi `playwright install chromium`. CI trong `.github/workflows/tests.yml`
+chạy đúng các lệnh trên (MySQL 8.4 + Chromium) nên 2 test bố cục cũng chạy ở đó.
 Cảm xúc có bộ test riêng (`tests/test_reactions.py`: một emoji cho mỗi người mỗi tin, tin đã thu hồi,
 cuộc trò chuyện khác, emoji ngoài danh sách cho phép), và `tests/test_webapp.py` kiểm tra rằng thân
 JSON không phải object trả `400` — không bao giờ `500` — ở gửi, sửa và cảm xúc.
