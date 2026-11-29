@@ -83,13 +83,16 @@
   <p class="hint small">
     Tin nhắn nằm trong bảng <code>messages</code>; cảm xúc cho tin trong
     <code>message_reactions</code>; trạng thái đã đọc trong <code>chat_states</code>;
-    tín hiệu đang nhập trong <code>typing_state</code>. Trang tự làm mới mỗi 2 giây.
+    tín hiệu đang nhập trong <code>typing_state</code>. Tin tới ngay qua WebSocket;
+    mất kết nối thì trang tự quay lại kiểm tra mỗi 2 giây.
   </p>
   <p class="hint small" id="chat-error" hidden></p>
 </section>
 {% endblock %}
 
 {% block scripts %}
+<!-- Client Socket.IO 4.8.1 (MIT) nhúng sẵn trong static/ — cùng origin nên CSP 'self' cho phép -->
+<script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 <script nonce="{{ csp_nonce() }}">
 // Giao diện dựng bong bóng ở đây phải khớp macro message_bubble trong _macros.html
 (function () {
@@ -107,7 +110,7 @@
   var onlineEl = document.getElementById("peer-online");
   var errorEl = document.getElementById("chat-error");
 
-  var peerId = box.dataset.peer;
+  var peerId = Number(box.dataset.peer);  // số: sự kiện WebSocket kiểm kiểu chặt như API HTTP
   var meId = Number(box.dataset.me);
   var lastId = Number(box.dataset.lastId || 0);
   var firstId = Number(box.dataset.firstId || 0);
@@ -573,7 +576,8 @@
     var now = Date.now();
     if (now - lastTypingAt < 3000) return;  // chỉ báo tối đa mỗi 3 giây
     lastTypingAt = now;
-    call("/api/typing/" + peerId, { method: "POST" }).catch(function () {});
+    if (realtimeReady && socket && socket.connected) socket.emit("typing", { peer_id: peerId });
+    else call("/api/typing/" + peerId, { method: "POST" }).catch(function () {});
   });
 
   input.addEventListener("keydown", function (event) {
@@ -600,7 +604,91 @@
   setTyping(box.dataset.typing === "1");
   applySeen(peerLastRead);
   scrollDown();
-  var pollTimer = setInterval(poll, POLL_MS);
+
+  // ------------------------------------------------------------------ //
+  // Realtime: WebSocket nhận tin ngay khi có; mất kết nối thì tự quay lại
+  // vòng poll 2 giây (API HTTP không hề bị bỏ, vẫn là đường dự phòng).
+  // ------------------------------------------------------------------ //
+  var pollTimer = null;
+  var socket = null;
+  var typingTimer = null;
+  // Chỉ tắt vòng poll khi server ĐÃ xác nhận vào room (`ready`), không phải khi
+  // transport vừa mở: socket nửa sống mà tắt poll thì tin sẽ mất.
+
+  function startPolling() {
+    if (pollTimer) return;
+    poll();
+    pollTimer = setInterval(poll, POLL_MS);
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  // Người kia báo "đang nhập": hiện rồi tự tắt sau 6 giây (đúng cửa sổ is_typing của DB)
+  function noteTyping() {
+    setTyping(true);
+    if (typingTimer) clearTimeout(typingTimer);
+    typingTimer = setTimeout(function () { setTyping(false); }, 6000);
+  }
+
+  function markRead() {
+    if (realtimeReady && socket && socket.connected) socket.emit("read", { peer_id: peerId });
+    else call("/api/messages/" + peerId + "/read", { method: "POST" }).catch(function () {});
+  }
+
+  // Sự kiện realtime -> đúng các hàm vẽ đang dùng, không có đường vẽ thứ hai
+  var realtimeReady = false;
+  var realtimeEvents = {
+    "message:new": function (data) {
+      if (append(data.message) && data.message.sender_id !== meId) markRead();
+    },
+    "message:updated": function (data) {
+      syncExisting(data.message);
+      if (data.pinned) renderPinned(data.pinned);
+    },
+    "read": function (data) { applySeen(data.last_read_id); },
+    "typing": function (data) { if (data.user_id !== meId) noteTyping(); },
+    "presence": function (data) { if (data.user_id !== meId) setOnline(data.online); },
+    "ready": function () {
+      // Server đã cho vào room: giờ mới an toàn để tắt vòng poll.
+      realtimeReady = true;
+      poll();         // bắt kịp tin lỡ trong lúc chờ
+      stopPolling();
+    },
+    "conversation:closed": function () {
+      realtimeReady = false;
+      stopPolling();
+      if (socket) { socket.disconnect(); socket = null; }
+      showError("Bạn không còn là bạn bè với người này — hãy tải lại trang.");
+    },
+    "error": function (data) { showError(data.error || "lỗi realtime"); }
+  };
+
+  function openRealtime() {
+    if (typeof io !== "function") {  // không tải được client -> chỉ dùng vòng poll
+      startPolling();
+      return;
+    }
+    // Ưu tiên WebSocket ngay từ đầu (bỏ bước polling-rồi-nâng-cấp); nếu WS không mở được
+    // thì client tự lùi về polling transport, còn tầng ứng dụng vẫn có vòng poll dự phòng.
+    socket = io({ transports: ["websocket", "polling"] });
+    socket.on("connect", function () {
+      box.dataset.transport = (socket.io && socket.io.engine && socket.io.engine.transport
+        && socket.io.engine.transport.name) || "";
+      socket.emit("join", { peer_id: peerId });  // chờ `ready` rồi mới tắt poll
+    });
+    socket.on("disconnect", function () { realtimeReady = false; startPolling(); });
+    socket.on("connect_error", function () { startPolling(); });
+    Object.keys(realtimeEvents).forEach(function (name) {
+      socket.on(name, function (data) { realtimeEvents[name](data); });
+    });
+  }
+
+  startPolling();  // dự phòng chạy ngay; socket nối xong sẽ tắt vòng poll
+  openRealtime();
 })();
 </script>
 {% endblock %}

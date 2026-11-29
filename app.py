@@ -57,6 +57,7 @@ from werkzeug.security import check_password_hash, generate_password_hash  # noq
 from werkzeug.wrappers import Response  # noqa: E402
 
 import db  # noqa: E402
+import realtime  # noqa: E402
 from ratelimit import LIMITER  # noqa: E402
 
 load_dotenv()
@@ -113,6 +114,10 @@ app.config.update(
     SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE,  # bật khi chạy sau HTTPS
     MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,  # chặn thân request khổng lồ
 )
+
+# WebSocket cho trang chat (xem realtime.py). Polling HTTP vẫn chạy nguyên vẹn làm đường
+# dự phòng: mất socket thì trang chat tự quay lại vòng poll.
+realtime.init_app(app)
 
 CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
 RECENT_SYNC = 20  # số tin gần nhất gửi kèm mỗi lần polling (để thấy tin sửa/thu hồi)
@@ -704,7 +709,9 @@ def login_submit():
 @app.post("/logout")
 @login_required
 def logout():
-    """Đóng phiên đăng nhập."""
+    """Đóng phiên đăng nhập (ngắt luôn socket đang mở của người này)."""
+    if g.user is not None:
+        realtime.disconnect_user(g.user["id"])
     session.clear()
     flash("Đã đăng xuất.", "success")
     return redirect(url_for("login_page"))
@@ -947,6 +954,9 @@ def block_user(user_id: int):
     except ValueError as e:
         flash(str(e), "error")
     else:
+        if blocked:
+            # Đá hai bên khỏi room WebSocket: người bị chặn không được thấy tin mới nữa.
+            realtime.close_conversation(g.user["id"], user_id)
         flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
     return redirect(_back("friends_page"))
 
@@ -1022,6 +1032,8 @@ def password_submit():
 
     LIMITER.clear(key)
     session["sv"] = int(new_version)
+    # session_version vừa tăng: mọi socket đang mở cũng phải đăng xuất như phiên HTTP.
+    realtime.disconnect_user(g.user["id"])
     flash("Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập sau.", "success")
     return redirect(url_for("password_page"))
 
@@ -1032,9 +1044,10 @@ def password_submit():
 def _friend_or_none(user_id: int, peer_id: int) -> dict[str, Any] | None:
     """Hồ sơ người bạn nếu hai người đang là bạn bè, ngược lại ``None``.
 
-    Nhận ``user_id`` tường minh thay vì đọc ``g`` (``_require_friend`` bọc lại cho route HTTP),
-    nên kiểm quyền chỉ tồn tại ở một chỗ. Chặn người khác cũng làm mất quan hệ bạn bè
-    (``db.block_user`` xoá lời mời đã chấp nhận), nên hàm này đồng thời là phép kiểm "không bị chặn".
+    Dùng chung cho route HTTP (qua :func:`_require_friend`) và sự kiện WebSocket — sự kiện
+    socket không có ``g.user`` nên phải nhận ``user_id`` tường minh. Chặn người khác cũng
+    làm mất quan hệ bạn bè (``db.block_user`` xoá lời mời đã chấp nhận), nên hàm này đồng
+    thời là phép kiểm "không bị chặn".
     """
     peer = db.get_user(peer_id)
     if peer is None:
@@ -1046,10 +1059,10 @@ def _friend_or_none(user_id: int, peer_id: int) -> dict[str, Any] | None:
 
 
 class ApiResult(NamedTuple):
-    """Kết quả của một thao tác JSON, để route HTTP dựng phản hồi từ một chỗ.
+    """Kết quả của một thao tác JSON: dùng chung cho route HTTP và sự kiện WebSocket.
 
-    Mỗi thao tác có đúng một hàm ``_api_*`` dùng chung, nên quyền/hạn mức/kiểm tra kiểu chỉ
-    tồn tại ở một chỗ.
+    ``app.realtime`` gọi đúng các hàm ``_api_*`` này rồi biến ``ApiResult`` thành sự kiện
+    socket, nên quyền/hạn mức/kiểm tra kiểu chỉ tồn tại ở một chỗ.
     """
 
     status: int
@@ -1243,7 +1256,7 @@ def api_messages(peer_id: int):
 
 
 def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
-    """Gửi một tin nhắn: quyền, hạn mức, kiểm tra kiểu (route HTTP gọi hàm này)."""
+    """Gửi một tin nhắn: quyền, hạn mức, kiểm tra kiểu — dùng chung HTTP và WebSocket."""
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
     if (limited := _limit_result(f"send:{user_id}", SEND_LIMIT, SEND_WINDOW_SECONDS)):
@@ -1259,6 +1272,7 @@ def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
     db.touch_last_seen(user_id)
     created = db.get_message(message_id)
     payload = {"status": "success", "message": _message_json(created)}
+    realtime.broadcast_message_new(user_id, peer_id, payload["message"])
     return _ok_result(payload, status=201)
 
 
@@ -1270,7 +1284,7 @@ def api_send_message(peer_id: int):
 
 
 def _api_edit(user_id: int, peer_id: int, message_id: int, payload: dict[str, Any]) -> ApiResult:
-    """Sửa nội dung tin nhắn của chính mình (route HTTP gọi hàm này)."""
+    """Sửa nội dung tin nhắn của chính mình (dùng chung HTTP và WebSocket)."""
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
     if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
@@ -1285,6 +1299,7 @@ def _api_edit(user_id: int, peer_id: int, message_id: int, payload: dict[str, An
         return _error_result("Không tìm thấy tin nhắn của bạn để sửa.", status=404)
 
     payload = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"])
     return _ok_result(payload)
 
 
@@ -1310,6 +1325,7 @@ def _api_recall(user_id: int, peer_id: int, message_id: int) -> ApiResult:
         "message": _message_json(db.get_message(message_id)),
         "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
     }
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
     return _ok_result(payload)
 
 
@@ -1337,6 +1353,7 @@ def _api_pin(user_id: int, peer_id: int, message_id: int, pinned: bool) -> ApiRe
         "message": _message_json(db.get_message(message_id)),
         "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
     }
+    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
     return _ok_result(payload)
 
 
@@ -1368,6 +1385,7 @@ def _api_set_reaction(
         return _error_result(str(e))
 
     payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
     return _ok_result(payload_out)
 
 
@@ -1390,6 +1408,7 @@ def _api_remove_reaction(user_id: int, peer_id: int, message_id: int) -> ApiResu
         return _error_result(str(e))
 
     payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
+    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
     return _ok_result(payload_out)
 
 
@@ -1405,6 +1424,7 @@ def _api_read(user_id: int, peer_id: int) -> ApiResult:
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
     last_read_id = db.mark_read(user_id, peer_id)
+    realtime.broadcast_read(user_id, peer_id, last_read_id)
     return _ok_result({"status": "success", "last_read_id": last_read_id})
 
 
@@ -1420,6 +1440,7 @@ def _api_typing(user_id: int, peer_id: int) -> ApiResult:
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
     db.set_typing(user_id, peer_id)
+    realtime.broadcast_typing(user_id, peer_id)
     return _ok_result({"status": "success"})
 
 
@@ -1433,6 +1454,7 @@ def api_typing(peer_id: int):
 def _api_presence(user_id: int) -> ApiResult:
     """Nhịp tim giữ trạng thái 'đang hoạt động' chính xác."""
     db.touch_last_seen(user_id)
+    realtime.broadcast_presence(user_id)
     return _ok_result({"status": "success"})
 
 
@@ -1585,8 +1607,11 @@ def handle_db_error(error: db.DatabaseConnectionError):
 
 
 if __name__ == "__main__":
-    app.run(
+    # socketio.run dùng chính server werkzeug (chế độ threading) — cùng cổng với HTTP.
+    realtime.socketio.run(
+        app,
         host=os.getenv("FLASK_HOST", "127.0.0.1"),
         port=int(os.getenv("FLASK_PORT", "5000")),
         debug=DEBUG_MODE,
+        allow_unsafe_werkzeug=True,
     )
