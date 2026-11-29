@@ -383,6 +383,9 @@ textarea { resize: vertical; }
 .notif-actions { display: flex; gap: 8px; margin-left: auto; }
 
 /* ------------------------------ chat ------------------------------------- */
+/* .chat là ô lưới của .main: mặc định min-width: auto khiến nội dung hẹp nhất (tin ghim
+   dài) kéo cả cột rộng ra; cho co lại để panel giữ đúng bề rộng màn hình. */
+.chat { min-width: 0; }
 .chat-head {
   display: flex;
   align-items: center;
@@ -532,7 +535,10 @@ th { color: var(--muted); font-weight: 600; }
 .edited-mark, .seen-mark { font-size: 11px; opacity: .8; }
 
 /* Thanh "Đã ghim" (chat.html dựng bằng textContent): min-height 28px cho mục ghim để
-   bấm/chạm được trên điện thoại — cùng chuẩn với .reaction-chip (WCAG 2.5.8). */
+   bấm/chạm được trên điện thoại — cùng chuẩn với .reaction-chip (WCAG 2.5.8).
+   Mục ghim là chuỗi flex và là ô lưới của .chat: phải cho chuỗi này co lại
+   (min-width: 0) nếu không tin ghim dài (white-space: nowrap, max-width: 22rem) sẽ kéo
+   panel rộng ra và đẩy nút "Gửi" khỏi màn 375 px. */
 .pinned-bar {
   display: flex;
   flex-wrap: wrap;
@@ -546,10 +552,20 @@ th { color: var(--muted); font-weight: 600; }
 }
 .pinned-bar[hidden] { display: none; }
 .pinned-label { font-size: 12px; font-weight: 600; opacity: .85; white-space: nowrap; }
-.pinned-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.pinned-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.pinned-list > li { display: flex; min-width: 0; }
 .pinned-jump {
   min-height: 28px;
   max-width: 22rem;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

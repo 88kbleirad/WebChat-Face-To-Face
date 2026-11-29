@@ -176,6 +176,10 @@ dashboard chỉ theo `ADMIN_EMAILS` và không có nội dung tin nhắn (`tests
 open redirect (`tests/test_login_redirect.py`), quy tắc khoá phiên khi khởi động
 (`tests/test_app_config.py`), giới hạn tần suất (`tests/test_login_rate_limit.py`), pool kết nối
 (`tests/test_db_pool.py`) và hạn mức truy vấn của một lần poll (`tests/test_poll_queries.py`).
+`tests/test_chat_mobile_layout.py` mở Chromium thật qua Playwright ở khung 375 px để canh thanh
+“Đã ghim”: tin ghim dài không được kéo panel rộng ra (tràn ngang, đẩy nút “Gửi” khỏi màn) và tin ghim
+ngắn phải giữ nguyên bề rộng tự nhiên. Máy chưa có trình duyệt thì test tự bỏ qua — chạy được bằng
+`pip install playwright && playwright install chromium`.
 Cảm xúc có bộ test riêng (`tests/test_reactions.py`: một emoji cho mỗi người mỗi tin, tin đã thu hồi,
 cuộc trò chuyện khác, emoji ngoài danh sách cho phép), và `tests/test_webapp.py` kiểm tra rằng thân
 JSON không phải object trả `400` — không bao giờ `500` — ở gửi, sửa và cảm xúc.
