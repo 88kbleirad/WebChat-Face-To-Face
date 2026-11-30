@@ -154,6 +154,10 @@ SEARCH_WINDOW_SECONDS = 60
 # Ảnh chat: trần riêng cho MỖI ảnh (chỉ route upload được nới; mọi route khác vẫn 256 KB),
 # và hạn mức gửi ảnh riêng để không đốt băng thông bằng ảnh.
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# Trần 5 MiB áp cho **dung lượng tệp**, nhưng trần *request* phải tính cả phần bao multipart
+# (headers + boundary + tên tệp: đo được ~247 B). Không có dung sai này thì tệp đúng 5 MiB bị
+# 413 ngay ở tầng request (ngưỡng thực tế chỉ ~5.242.633 B) — xem tests/test_image_display.py.
+IMAGE_MULTIPART_SLACK_BYTES = 64 * 1024
 UPLOAD_LIMIT = 30  # 30 ảnh / 5 phút / người dùng
 UPLOAD_WINDOW_SECONDS = 300
 # Trần TỔNG dung lượng ảnh của MỘT người: chỉ tính ảnh còn trong CSDL (thu hồi tin là trả lại
@@ -1751,7 +1755,9 @@ def api_send_image(peer_id: int):
     # Chỉ route này được nới trần; mọi route khác giữ MAX_CONTENT_LENGTH 256 KB.
     # Client phải gửi ``X-CSRF-Token`` bằng header: hook CSRF đọc header trước nên không
     # parse multipart ở trần cũ.
-    request.max_content_length = IMAGE_MAX_BYTES
+    # Trần request = trần TỆP + dung sai cho phần bao multipart; `_read_image_bytes` vẫn chặn
+    # đúng 5 MiB cho tệp nên phần dư không bao giờ được lưu.
+    request.max_content_length = IMAGE_MAX_BYTES + IMAGE_MULTIPART_SLACK_BYTES
     return _as_response(
         _api_send_image(
             g.user["id"], peer_id, request.files.get("image"), request.form.get("reply_to")

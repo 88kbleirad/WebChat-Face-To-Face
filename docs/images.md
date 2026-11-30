@@ -5,8 +5,12 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
 - **Nhận**: `POST /api/messages/<peer_id>/image` (multipart, trường `image`, CSRF gửi bằng header
   `X-CSRF-Token`). Chỉ nhận **PNG / JPEG / GIF / WEBP**, kiểm bằng **magic bytes** của nội dung —
   tên file và đuôi do client gửi bị bỏ qua; SVG/HTML/PHP đổi đuôi `.png` đều bị từ chối (400).
-- **Giới hạn**: mỗi ảnh ≤ **5 MiB** (chỉ route này được nới trần; mọi route khác vẫn 256 KB),
-  **30 ảnh / 5 phút / người dùng**, và **tổng dung lượng ảnh của mỗi người ≤ 100 MB**
+- **Giới hạn**: mỗi ảnh ≤ **5 MiB** — đo theo **dung lượng tệp**; request của route này được nới
+  lên `IMAGE_MAX_BYTES + 64 KiB` cho **phần bao multipart** (~247 B: headers + boundary + tên tệp),
+  nếu không thì tệp *đúng* 5 MiB sẽ bị 413 ngay ở tầng request. Đây là ngưỡng **khác** với trần
+  **độ phân giải 40 MP** (ảnh 8000×6000 vẫn bị **400** dù tệp chỉ vài chục KB — xem “Kích thước &
+  chừa chỗ”). Ngoài ra: **30 ảnh / 5 phút / người dùng**, và **tổng dung lượng ảnh của mỗi người
+  ≤ 100 MB**
   (`IMAGE_QUOTA_MB`; chỉ tính ảnh còn trong CSDL — thu hồi tin trả lại dung lượng).
   Vượt trần request **hoặc** vượt hạn mức dung lượng ⇒ **413** (hai thông báo khác nhau);
   quá hạn mức *tần suất* ⇒ 429 kèm `Retry-After`.
