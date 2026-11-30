@@ -456,5 +456,6 @@ def test_message_attachments_columns_types():
     assert cols["height"]["type"] in ("int unsigned", "int(10) unsigned")
     assert cols["width"]["nullable"] == "YES"
     assert cols["height"]["nullable"] == "YES"
-    assert cols["width"]["default"] is None
-    assert cols["height"]["default"] is None
+    # MySQL trả None cho "không có DEFAULT"; MariaDB trả chuỗi 'NULL'.
+    assert cols["width"]["default"] in (None, "NULL")
+    assert cols["height"]["default"] in (None, "NULL")
