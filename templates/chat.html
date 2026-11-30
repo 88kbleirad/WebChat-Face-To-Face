@@ -208,7 +208,14 @@
       image.className = "msg-image";
       image.alt = "Ảnh đính kèm";
       image.loading = "lazy";
-      image.src = "/media/" + message.attachment.id;
+      image.decoding = "async";
+      // Cùng kích thước hiển thị với macro message_bubble (server tính display_*): phải có
+      // width/height để trình duyệt chừa chỗ trước khi ảnh tải xong (không giật bố cục).
+      if (message.attachment.display_width && message.attachment.display_height) {
+        image.width = message.attachment.display_width;
+        image.height = message.attachment.display_height;
+      }
+      image.src = message.attachment.url || ("/media/" + message.attachment.id);
       el.append(image);
     }
 

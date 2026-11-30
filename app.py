@@ -564,13 +564,28 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _attachment_json(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh)."""
+    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh).
+
+    Kèm ``width``/``height`` gốc (sau khi xoay theo EXIF) và ``display_*`` đã thu vừa
+    :data:`IMAGE_DISPLAY_MAX_WIDTH` × :data:`IMAGE_DISPLAY_MAX_HEIGHT` — giao diện dùng
+    ``display_*`` cho thuộc tính ``width``/``height`` của ``<img>`` để chừa chỗ trước khi ảnh
+    tải xong. Ảnh cũ chưa đo kích thước thì cả bốn trường là ``None``.
+    """
     if row.get("attachment_id") is None:
         return None
+    width = row.get("attachment_width")
+    height = row.get("attachment_height")
+    display = _image_display_size(width, height)
+    attachment_id = int(row["attachment_id"])
     return {
-        "id": int(row["attachment_id"]),
+        "id": attachment_id,
+        "url": f"/media/{attachment_id}",
         "mime": row.get("attachment_mime") or "",
         "bytes": int(row.get("attachment_bytes") or 0),
+        "width": int(width) if width else None,
+        "height": int(height) if height else None,
+        "display_width": display[0] if display else None,
+        "display_height": display[1] if display else None,
     }
 
 
@@ -811,15 +826,19 @@ def _fit_within(
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def _image_display_size(width: Any, height: Any) -> tuple[int | None, int | None]:
-    """Kích thước hiển thị từ hai giá trị ``width``/``height`` (có thể ``None``/sai kiểu)."""
-    size = None
-    if width is not None and height is not None:
-        try:
-            size = _fit_within(int(width), int(height))
-        except (TypeError, ValueError):
-            size = None
-    return size if size else (None, None)
+def _image_display_size(width: Any, height: Any) -> tuple[int, int] | None:
+    """Kích thước hiển thị từ hai giá trị ``width``/``height``; ``None`` khi chưa biết."""
+    if width is None or height is None:
+        return None
+    try:
+        return _fit_within(int(width), int(height))
+    except (TypeError, ValueError):
+        return None
+
+
+# Jinja dùng hàm này trong macro ``message_bubble``; đăng ký ngay sau định nghĩa vì khối
+# ``app.jinja_env.globals.update(...)`` phía trên chạy trước khi hàm này tồn tại.
+app.jinja_env.globals["image_display_size"] = _image_display_size
 
 
 def _open_image_header(data: bytes) -> Any | None:
