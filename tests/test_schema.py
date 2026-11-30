@@ -429,3 +429,32 @@ def test_user_blocks_check_constraint_and_primary_key():
             cur.execute(f"DELETE FROM `{TEST_DB}`.user_blocks")
         conn.commit()
         conn.close()
+
+
+def test_message_attachments_columns_types():
+    """Bảng ảnh đính kèm: width/height là INT UNSIGNED NULL (kích thước ảnh sau khi xoay EXIF)."""
+    conn = _admin_connect()
+    try:
+        cols = _columns(conn, "message_attachments")
+    finally:
+        conn.close()
+
+    assert set(cols) == {
+        "message_id",
+        "storage_name",
+        "mime",
+        "byte_size",
+        "width",
+        "height",
+        "created_at",
+    }
+    assert cols["message_id"]["key"] == "PRI"
+    assert cols["storage_name"]["type"] == "varchar(120)"
+    assert cols["mime"]["type"] == "varchar(32)"
+    # MySQL 8.0.19+ bỏ display width ('int unsigned'); MariaDB trả 'int(10) unsigned'
+    assert cols["width"]["type"] in ("int unsigned", "int(10) unsigned")
+    assert cols["height"]["type"] in ("int unsigned", "int(10) unsigned")
+    assert cols["width"]["nullable"] == "YES"
+    assert cols["height"]["nullable"] == "YES"
+    assert cols["width"]["default"] is None
+    assert cols["height"]["default"] is None

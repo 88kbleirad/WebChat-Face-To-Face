@@ -23,15 +23,16 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4 lẫn Chromium nên c
 | `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |
 | `test_db_pool.py` | Pool kết nối: tái sử dụng, giới hạn kích thước, hợp đồng lỗi |
 | `test_friend_requests.py` | Bạn bè: gửi/chấp nhận/từ chối lời mời, danh sách, gợi ý |
+| `test_image_display.py` | Hiển thị kiểu Discord: `fit_within` (biên 1×5000/5000×1, không phóng to), kích thước lưu sau xoay EXIF, ảnh động giữ khung, trần 40 MP ⇒ 400, JSON `url`/`display_*` khớp macro, ảnh cũ NULL không có width/height, migration 005, script backfill (idempotent, `--dry-run`) |
 | `test_image_metadata.py` | Tước metadata khi lưu ảnh: JPEG EXIF/GPS + IPTC + COM (chỉ giữ `Orientation`, cả đầu to), PNG `eXIf`/`tEXt`, WEBP chunk `EXIF` + cờ `VP8X`, tệp hỏng giữ nguyên byte, `/media` trả bản đã tước |
 | `test_image_quota.py` | Hạn mức TỔNG dung lượng ảnh mỗi người (`IMAGE_QUOTA_MB`): vượt trần bị 413 và không ghi tệp, hạn mức theo từng người, thu hồi tin trả lại dung lượng |
 | `test_images.py` | Ảnh (server): magic bytes, đổi đuôi html/svg/php, quá trần, người lạ/bị chặn, CSRF, header `/media`, traversal, lỗi DB, sửa/trả lời/tìm kiếm/inbox, migration 004 |
-| `test_images_browser.py` | Ảnh (Chromium 2 context): nhận tức thì qua WebSocket (0 poll), 375 px, thu hồi xoá file |
+| `test_images_browser.py` | Ảnh (Chromium 2 context): nhận tức thì qua WebSocket (0 poll), 375 px, thu hồi xoá file; bbox ảnh khớp kích thước hiển thị ở 1280/768/375 px (bong bóng mình + người kia), lightbox (Esc/nền/nút, focus trả về, Tab không thoát), ảnh lỗi giữ đúng chỗ + “Thử lại”, không giật bố cục khi tin mới/“Tải tin cũ hơn” |
 | `test_input_hardening.py` | Đầu vào sai kiểu ở mọi bề mặt (query, `reply_to`, đăng ký, hồ sơ, mật khẩu, thân tin, CSRF) với `[1, 2]`, `true`, `1.5`, `1e999`, NUL, chuỗi quá dài: `400`, không ghi dòng nào |
 | `test_login_rate_limit.py` | Giới hạn tần suất đăng nhập/đăng ký/gửi tin/tìm kiếm |
 | `test_login_redirect.py` | Chặn open redirect ở `/login` (`next` chỉ là đường dẫn nội bộ) |
 | `test_messages.py` | Tầng tin nhắn: gửi, đọc theo cặp, phân trang theo id, kiểm tra dữ liệu |
-| `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql`; migration 004 (bảng `message_attachments`) kiểm idempotent cạnh đó, trong `test_images.py::test_migration_004_is_idempotent` |
+| `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql`; migration 004 (bảng `message_attachments`) kiểm idempotent cạnh đó, trong `test_images.py::test_migration_004_is_idempotent`; migration 005 (cột `width`/`height`) trong `test_image_display.py` |
 | `test_new_features.py` | Chặn người dùng, tìm người dùng, ghim tin (IDOR ghim, trần 5 tin với 12 luồng, race chặn ↔ lời mời, XSS trong tên/nội dung) |
 | `test_perf_index.py` | Index ở mức 10 000 tin: truy vấn theo ngày/cặp phải dùng index, không filesort |
 | `test_poll_queries.py` | Tối ưu truy vấn: ngữ cảnh hội thoại 1 câu, mỗi lần poll ≤ 3 câu |
