@@ -433,9 +433,14 @@ def _retry_on_deadlock(func: Callable[..., Any]) -> Callable[..., Any]:
     được bọc ở đây: tối đa ``DEADLOCK_MAX_ATTEMPTS`` lần, chờ 15/30 ms.
 
     Lỗi khác (kể cả ``ValueError``) được ném nguyên như trước — chỉ các errno trong
-    ``DEADLOCK_ERRNOS`` mới được thử lại. Mọi hàm được bọc ở đây chỉ ghi CSDL trong một
-    transaction ngắn, có khoá hai người (``_lock_users``), nên chạy lại nguyên hàm là an
-    toàn: transaction cũ đã được ``with conn:`` rollback trước khi lỗi ra tới đây.
+    ``DEADLOCK_ERRNOS`` (1213, 1205, 1020) mới được thử lại. Mọi hàm được bọc ở đây thoả
+    MỘT trong hai điều kiện, đủ để chạy lại nguyên hàm là an toàn:
+    1. hàm ghi có khoá hai người (``_lock_users``) — thứ tự khoá cố định; hoặc
+    2. hàm chỉ ghi trong MỘT transaction ngắn và **idempotent** (UPSERT, UPDATE có điều kiện,
+       DELETE theo khoá): transaction cũ đã được ``connection_scope`` rollback khi lỗi ra tới
+       đây nên chạy lại không nhân đôi hiệu ứng.
+    Hàm INSERT không idempotent (tạo tin nhắn/tài khoản) **không** được bọc: chạy lại sau một
+    lỗi đã-commit sẽ tạo bản ghi thứ hai.
     """
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -1598,6 +1603,7 @@ def list_attachments_without_dimensions() -> list[dict[str, Any]]:
         return cast("list[dict[str, Any]]", cursor.fetchall())
 
 
+@_retry_on_deadlock
 def set_attachment_dimensions(message_id: int, width: int, height: int) -> bool:
     """Điền kích thước cho một đính kèm **chưa** có (chạy lại không đổi gì).
 
@@ -1702,6 +1708,7 @@ def delete_message(user_id: int, peer_id: int, message_id: int) -> bool:
     return revoked
 
 
+@_retry_on_deadlock
 def revoke_message(
     user_id: int, peer_id: int, message_id: int
 ) -> tuple[bool, str | None]:
@@ -1943,6 +1950,7 @@ def remove_reaction(user_id: int, peer_id: int, message_id: int) -> list[dict[st
 # --------------------------------------------------------------------------- #
 # Trạng thái đã đọc / đang nhập
 # --------------------------------------------------------------------------- #
+@_retry_on_deadlock
 def mark_read(user_id: int, peer_id: int) -> int:
     """Đánh dấu đã đọc tới tin nhắn mới nhất của hội thoại, trả về mốc id đó."""
     user_a_id, user_b_id = _check_pair(user_id, peer_id)
@@ -2049,6 +2057,7 @@ def get_conversations(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
         return list(cursor.fetchall() or [])
 
 
+@_retry_on_deadlock
 def set_typing(user_id: int, peer_id: int) -> None:
     """Ghi nhận người dùng đang nhập tin cho một người bạn."""
     user_id = _check_positive_int(user_id, "user_id")
