@@ -38,6 +38,16 @@ mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), n
 `AttributeError` → `500`. Trường văn bản đọc bằng `app._text_field()`, chỉ nhận chuỗi:
 `{"body": [1, 2]}`, `123` hay một object là `400` — không bị `str()` ép thành nội dung tin nhắn.
 
+## Ảnh đính kèm trong JSON
+
+Mỗi tin nhắn có `attachment`:
+`{id, url, mime, bytes, width, height, display_width, display_height}` hoặc `null`.
+`width`/`height` là kích thước **gốc sau khi xoay theo EXIF**; `display_*` do server tính bằng
+`app._fit_within(w, h, 400, 300)` — thu vừa khung và **không phóng to** (ảnh 50×50 hiện 50×50) —
+giao diện đặt vào thuộc tính `width`/`height` của `<img>` để chừa đúng chỗ trước khi ảnh tải xong.
+Ảnh cũ chưa đo kích thước trả cả bốn trường `null` (giữ tỉ lệ bằng CSS, có thể giật một lần;
+điền bằng `scripts/backfill_image_dims.py`).
+
 ## Mã trạng thái
 
 `400` đầu vào sai (kể cả thân JSON không phải object) hoặc thiếu token CSRF,

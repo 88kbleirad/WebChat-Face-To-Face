@@ -30,6 +30,7 @@ import logging
 import os
 import secrets
 import time
+import warnings
 from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
@@ -41,6 +42,7 @@ import matplotlib
 matplotlib.use("Agg")  # vẽ biểu đồ phía server, không cần màn hình
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
+from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from flask import (  # noqa: E402
     Flask,
@@ -158,6 +160,14 @@ UPLOAD_WINDOW_SECONDS = 300
 # Trần TỔNG dung lượng ảnh của MỘT người: chỉ tính ảnh còn trong CSDL (thu hồi tin là trả lại
 # dung lượng). Đổi bằng biến môi trường IMAGE_QUOTA_MB (số nguyên MB; 0 = không cho gửi ảnh).
 IMAGE_QUOTA_BYTES = 100 * 1024 * 1024
+# Hiển thị ảnh kiểu Discord: khung tối đa 400×300 px và **không bao giờ phóng to** ảnh nhỏ hơn
+# khung (ảnh 50×50 hiện 50×50). Server tính kích thước hiển thị để chừa chỗ trước khi tải xong.
+IMAGE_DISPLAY_MAX_WIDTH = 400
+IMAGE_DISPLAY_MAX_HEIGHT = 300
+# Trần số điểm ảnh (chống decompression bomb): vượt ⇒ 400, không ghi gì. 40 MP đủ cho ảnh
+# điện thoại 12–24 MP và ảnh chụp màn hình 4K, mà không cho phép một tệp vài chục KB làm app
+# cấp phát hàng GB khi giải mã.
+IMAGE_MAX_PIXELS = 40_000_000
 
 # Hash giả cho email không tồn tại: vẫn băm để thời gian phản hồi không lộ email nào có thật.
 _DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(24))
@@ -554,13 +564,28 @@ def _message_json(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _attachment_json(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh)."""
+    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh).
+
+    Kèm ``width``/``height`` gốc (sau khi xoay theo EXIF) và ``display_*`` đã thu vừa
+    :data:`IMAGE_DISPLAY_MAX_WIDTH` × :data:`IMAGE_DISPLAY_MAX_HEIGHT` — giao diện dùng
+    ``display_*`` cho thuộc tính ``width``/``height`` của ``<img>`` để chừa chỗ trước khi ảnh
+    tải xong. Ảnh cũ chưa đo kích thước thì cả bốn trường là ``None``.
+    """
     if row.get("attachment_id") is None:
         return None
+    width = row.get("attachment_width")
+    height = row.get("attachment_height")
+    display = _image_display_size(width, height)
+    attachment_id = int(row["attachment_id"])
     return {
-        "id": int(row["attachment_id"]),
+        "id": attachment_id,
+        "url": f"/media/{attachment_id}",
         "mime": row.get("attachment_mime") or "",
         "bytes": int(row.get("attachment_bytes") or 0),
+        "width": int(width) if width else None,
+        "height": int(height) if height else None,
+        "display_width": display[0] if display else None,
+        "display_height": display[1] if display else None,
     }
 
 
@@ -633,7 +658,8 @@ def _jpeg_exif_orientation(payload: bytes) -> tuple[int, bool] | None:
         if u16(entry + 2) != 3:  # kiểu SHORT
             return None
         value = u16(entry + 8)
-        return (value, little) if 1 <= value <= 8 else None
+        # 1 = ảnh đã đúng chiều ⇒ không cần giữ thẻ nào; 2..8 phải giữ để không bị xoay sai.
+        return (value, little) if 2 <= value <= 8 else None
     return None
 
 
@@ -756,7 +782,7 @@ def _strip_webp_metadata(data: bytes) -> bytes:
 def _strip_image_metadata(data: bytes, ext: str) -> bytes:
     """Tước metadata (EXIF/GPS, XMP, IPTC, chú thích) trước khi ghi ảnh ra đĩa.
 
-    JPEG giữ lại đúng thẻ Orientation ``1..8`` để ảnh chụp dọc không bị xoay sai. GIF
+    JPEG giữ lại đúng thẻ Orientation ``2..8`` để ảnh chụp dọc không bị xoay sai. GIF
     (không có khối EXIF) và dữ liệu không phân tích được thì giữ nguyên. Kích thước chỉ
     giảm hoặc bằng ban đầu nên không phá trần :data:`IMAGE_MAX_BYTES`.
     """
@@ -770,6 +796,137 @@ def _strip_image_metadata(data: bytes, ext: str) -> bytes:
     except Exception:  # phòng thủ: dọn metadata không được chặn upload
         return data
     return data
+
+
+class _ImageTooManyPixels(Exception):
+    """Ảnh vượt trần số điểm ảnh :data:`IMAGE_MAX_PIXELS` (chống decompression bomb)."""
+
+
+# Đuôi file (suy từ magic bytes) → định dạng để Pillow ghi lại khi cần xoay ảnh.
+_EXT_IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".gif": "GIF", ".webp": "WEBP"}
+
+
+def _fit_within(
+    width: int | None,
+    height: int | None,
+    max_width: int = IMAGE_DISPLAY_MAX_WIDTH,
+    max_height: int = IMAGE_DISPLAY_MAX_HEIGHT,
+) -> tuple[int, int] | None:
+    """Thu ảnh vừa khung ``max_width × max_height``, giữ tỉ lệ, **không phóng to**.
+
+    Trả ``(rộng, cao)`` để hiển thị (mỗi cạnh ≥ 1 px), hoặc ``None`` khi chưa biết kích
+    thước gốc (``None``/0/âm) — khi đó giao diện giữ tỉ lệ bằng CSS.
+
+    Ví dụ: ``400×300`` giữ nguyên, ``4000×3000 → 400×300``, ``300×2000 → 45×300``,
+    ``2000×300 → 400×60``, ``50×50 → 50×50``, ``1×5000 → 1×300``.
+    """
+    if width is None or height is None or width < 1 or height < 1:
+        return None
+    scale = min(max_width / width, max_height / height, 1.0)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def _image_display_size(width: Any, height: Any) -> tuple[int, int] | None:
+    """Kích thước hiển thị từ hai giá trị ``width``/``height``; ``None`` khi chưa biết."""
+    if width is None or height is None:
+        return None
+    try:
+        return _fit_within(int(width), int(height))
+    except (TypeError, ValueError):
+        return None
+
+
+# Jinja dùng hàm này trong macro ``message_bubble``; đăng ký ngay sau định nghĩa vì khối
+# ``app.jinja_env.globals.update(...)`` phía trên chạy trước khi hàm này tồn tại.
+app.jinja_env.globals["image_display_size"] = _image_display_size
+
+
+def _open_image_header(data: bytes) -> Any | None:
+    """Mở ảnh bằng Pillow để đọc **header** (chưa giải mã điểm ảnh); ``None`` nếu không đọc được.
+
+    Ảnh chỉ có chữ ký + đệm (như trong test) rơi vào nhánh ``None``: vẫn được lưu như trước.
+    """
+    try:
+        with warnings.catch_warnings():
+            # Pillow đọc cả EXIF ngay khi mở ảnh: EXIF hỏng sinh "Corrupt EXIF data" (UserWarning).
+            # Ta tự xử lý (tước metadata, coi như không xoay) nên không cần cảnh báo này.
+            warnings.simplefilter("ignore", UserWarning)
+            return Image.open(io.BytesIO(data))
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+
+def _image_orientation(image: Any) -> int:
+    """Giá trị thẻ EXIF ``Orientation`` (1..8); ``1`` khi không có hoặc không đọc được.
+
+    EXIF hỏng làm Pillow phát ``UserWarning: Corrupt EXIF data`` — ở đây ta chủ động bỏ qua
+    cảnh báo đó (kết quả vẫn là "coi như không xoay") và metadata hỏng sẽ bị tước như mọi
+    metadata khác.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            value = int(image.getexif().get(0x0112, 1) or 1)
+    except (AttributeError, TypeError, ValueError, OSError):
+        return 1
+    return value if 1 <= value <= 8 else 1
+
+
+def _save_rotated_image(image: Any, ext: str) -> bytes:
+    """Ghi lại ảnh **sau khi xoay**, không kèm EXIF/XMP/IPTC (chỉ giữ ICC để màu không lệch).
+
+    Chỉ ảnh có EXIF Orientation ≠ 1 mới đi qua đây (ảnh chụp điện thoại): phải xoay điểm ảnh
+    TRƯỚC khi bỏ EXIF, nếu không ảnh hiện nằm ngang. Ảnh thường vẫn đi đường tước metadata
+    không giải mã/nén lại.
+    """
+    options: dict[str, Any] = {"format": _EXT_IMAGE_FORMATS.get(ext, "PNG")}
+    if options["format"] in ("JPEG", "WEBP"):
+        # Nén lại một lần ở chất lượng cao: 95 (Pillow mặc định cho WebP là 80 — quá thấp).
+        options["quality"] = 95
+    icc = getattr(image, "info", {}).get("icc_profile")
+    if icc:
+        options["icc_profile"] = icc
+    buffer = io.BytesIO()
+    image.save(buffer, **options)
+    return buffer.getvalue()
+
+
+def _process_image(data: bytes, ext: str) -> tuple[bytes, int | None, int | None]:
+    """Chuẩn hoá ảnh trước khi lưu: xoay theo EXIF Orientation, tước metadata, đo kích thước.
+
+    Trả ``(dữ liệu, rộng, cao)``; kích thước là **sau khi xoay** và ``None`` khi không đọc
+    được header (ảnh chỉ có chữ ký — vẫn lưu nguyên bản như trước).
+
+    Raises:
+        _ImageTooManyPixels: Ảnh vượt trần :data:`IMAGE_MAX_PIXELS`.
+    """
+    try:
+        image = _open_image_header(data)
+    except Image.DecompressionBombError:
+        raise _ImageTooManyPixels from None
+    if image is None:
+        return _strip_image_metadata(data, ext), None, None
+
+    width, height = image.size
+    if width * height > IMAGE_MAX_PIXELS:
+        raise _ImageTooManyPixels
+    orientation = _image_orientation(image)
+    animated = bool(getattr(image, "is_animated", False))
+    if orientation != 1 and not animated:
+        rotated = None
+        try:
+            rotated = ImageOps.exif_transpose(image)
+        except (OSError, ValueError):  # ảnh hỏng giữa chừng: bỏ xoay, vẫn tước metadata
+            rotated = None
+        if rotated is not None and rotated is not image:
+            data = _save_rotated_image(rotated, ext)
+            width, height = rotated.size
+        else:
+            data = _strip_image_metadata(data, ext)
+    else:
+        # Không có Orientation cần áp (hoặc ảnh động): giữ nguyên dữ liệu nén, chỉ tước metadata.
+        data = _strip_image_metadata(data, ext)
+    return data, width, height
 
 
 def _upload_root() -> Path:
@@ -1590,11 +1747,12 @@ def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
 def _api_send_image(
     user_id: int, peer_id: int, upload: Any, reply_to: Any = None
 ) -> ApiResult:
-    """Nhận một ảnh (multipart): kiểm magic bytes -> tước metadata -> ghi file -> ghi DB -> phát realtime.
+    """Nhận một ảnh (multipart): kiểm magic bytes -> chuẩn hoá ảnh -> ghi file -> ghi DB -> phát realtime.
 
-    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Trước khi ghi, metadata (EXIF/GPS, XMP,
-    IPTC, chú thích) bị tước bỏ — xem :func:`_strip_image_metadata`. Nếu ghi file xong mà DB
-    lỗi thì file vừa ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
+    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Trước khi ghi, :func:`_process_image` xoay
+    theo EXIF Orientation (ảnh chụp điện thoại), tước metadata (EXIF/GPS, XMP, IPTC, chú thích)
+    và đo kích thước **sau khi xoay**; ảnh quá nhiều điểm ảnh bị từ chối (400). Nếu ghi file
+    xong mà DB lỗi thì file vừa ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
     """
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
@@ -1622,8 +1780,15 @@ def _api_send_image(
             f"Ảnh quá lớn (tối đa {IMAGE_MAX_BYTES // (1024 * 1024)} MB).", status=413
         )
 
+    try:
+        data, width, height = _process_image(data, ext)
+    except _ImageTooManyPixels:
+        return _error_result(
+            f"Ảnh quá nhiều điểm ảnh (tối đa {IMAGE_MAX_PIXELS // 1_000_000} megapixel).",
+            status=400,
+        )
+
     quota = _image_quota_bytes()
-    data = _strip_image_metadata(data, ext)
     if db.image_storage_bytes(user_id) + len(data) > quota:
         return _error_result(
             f"Bạn đã dùng hết dung lượng ảnh ({quota // (1024 * 1024)} MB). "
@@ -1635,7 +1800,8 @@ def _api_send_image(
 
     try:
         message_id = db.send_image_message(
-            user_id, peer_id, storage_name, mime, byte_size, reply_to_id
+            user_id, peer_id, storage_name, mime, byte_size, reply_to_id,
+            width=width, height=height,
         )
     except BaseException:
         _remove_stored_image(storage_name)  # DB lỗi -> không để file mồ côi
