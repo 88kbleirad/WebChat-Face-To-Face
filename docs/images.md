@@ -26,8 +26,12 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   trả lời hiện `📷 Ảnh`; tìm trong hội thoại bằng chữ "ảnh" khớp mọi tin chỉ có ảnh.
 - **Một ảnh mỗi tin**: bảng `message_attachments` đặt khoá chính là `message_id` nên mỗi tin tối đa
   một ảnh (bảng tách riêng để sau này mở rộng nhiều ảnh mà không đổi `messages`).
-- **Hạn chế**: file **không được re-encode** (không thêm Pillow) nên **EXIF, kể cả toạ độ GPS,
-  được giữ nguyên** trong ảnh gốc. Chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
+- **Metadata**: trước khi ghi, **EXIF/XMP/IPTC và chú thích bị tước bỏ** (JPEG: APP1/APP13/COM;
+  PNG: `eXIf`/`tEXt`/`iTXt`/`zTXt`/`tIME`; WEBP: chunk `EXIF`/`XMP `) nên **toạ độ GPS, thông tin
+  thiết bị và ảnh thu nhỏ không còn trong tệp** phục vụ qua `/media`. Phần dữ liệu nén không bị
+  giải mã/nén lại (giữ nguyên chất lượng); JPEG chỉ **giữ lại thẻ `Orientation` (1..8)** để ảnh
+  chụp dọc không bị xoay sai. Tệp không phân tích được thì ghi nguyên byte.
+- **Hạn chế**: chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
   mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
 
 Bảng dữ liệu liên quan: [database.md](database.md). Kiểm thử: [testing.md](testing.md)
