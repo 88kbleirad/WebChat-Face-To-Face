@@ -8,5 +8,9 @@ venv/
 # Ảnh chat (mặc định instance/uploads; đổi bằng UPLOAD_DIR) — không commit vào repo
 instance/
 
+# Bản sao lưu của scripts/backup.sh (BACKUP_DIR mặc định <repo>/backups) — chứa password_hash
+# và toàn bộ tin nhắn, không commit vào repo
+backups/
+
 # Tệp nén (VD: frontend (4).zip) không commit vào repo đồ án
 *.zip
