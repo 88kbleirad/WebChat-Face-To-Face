@@ -86,11 +86,15 @@ CREATE TABLE IF NOT EXISTS messages (
 -- Ảnh đính kèm của một tin nhắn (hiện tại tối đa MỘT ảnh mỗi tin).
 -- Tên file do server sinh (uuid + đuôi suy từ magic bytes), không bao giờ dùng tên client gửi.
 -- Thu hồi tin thì dòng này bị xoá (FK CASCADE) và file trên đĩa bị xoá trong app.
+-- width/height = kích thước điểm ảnh của tệp đang phục vụ (đã áp EXIF Orientation), để giao
+-- diện chừa đúng chỗ trước khi ảnh tải xong. NULL = chưa đo (giao diện giữ tỉ lệ bằng CSS).
 CREATE TABLE IF NOT EXISTS message_attachments (
   message_id   INT PRIMARY KEY,
   storage_name VARCHAR(120) NOT NULL,
   mime         VARCHAR(32)  NOT NULL,
   byte_size    INT NOT NULL,
+  width        INT UNSIGNED NULL,
+  height       INT UNSIGNED NULL,
   created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_message_attachments_message
     FOREIGN KEY (message_id) REFERENCES messages (id) ON DELETE CASCADE
