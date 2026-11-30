@@ -70,6 +70,12 @@ def test_image_arrives_instantly_over_socket_and_fits_375px(
     page_b.wait_for_selector("img.msg-image", timeout=8000)
 
     assert len(polls_b) == mark, "B nhận ảnh nhờ poll HTTP, không phải WebSocket"
+    # `naturalWidth` chỉ có sau khi ảnh tải xong: chờ thay vì đo ngay (trước đây đo sát nên chập chờn).
+    page_b.wait_for_function(
+        "() => { const img = document.querySelector('img.msg-image');"
+        " return img && img.complete && img.naturalWidth === 1; }",
+        timeout=8000,
+    )
     assert page_b.evaluate("() => document.querySelector('img.msg-image').naturalWidth") == 1
     assert page_b.evaluate(MEASURE_OVERFLOW) <= 0, "ảnh làm tràn ngang màn 375 px"
     assert list(tmp_path.rglob("*.png")), "ảnh không được ghi ra thư mục lưu"
@@ -295,6 +301,8 @@ def test_failed_image_keeps_reserved_box_full_text_and_retry_works(
               const img = document.querySelector('#bubbles img.msg-image');
               return {text: box.textContent, width: +rect.width.toFixed(1),
                       height: +rect.height.toFixed(1),
+                      imgWidth: img ? +img.getBoundingClientRect().width.toFixed(1) : null,
+                      imgHeight: img ? +img.getBoundingClientRect().height.toFixed(1) : null,
                       retry: box.querySelector('button') ? box.querySelector('button').textContent : '',
                       imgHidden: img ? img.hidden : null};
             }"""
@@ -303,6 +311,9 @@ def test_failed_image_keeps_reserved_box_full_text_and_retry_works(
         assert shown["retry"] == "Thử lại", shown
         assert (shown["width"], shown["height"]) == (300, 200), shown
         assert shown["imgHidden"] is True, shown
+        # Ảnh lỗi phải biến mất HẲN (CSS .msg-image có display:block nên [hidden] phải thắng),
+        # nếu không nó vẫn chiếm chỗ và hộp lỗi bị đẩy xuống.
+        assert shown["imgWidth"] == 0 and shown["imgHeight"] == 0, shown
 
         stored[0].write_bytes(payload)
         page.click(".msg-image-error button")
