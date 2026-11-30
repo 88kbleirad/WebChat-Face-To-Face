@@ -140,6 +140,7 @@
     retry.addEventListener("click", function () { retryImage(img, box); });
     box.append(text, retry);
     img.hidden = true;
+    img.style.display = "none"; // .msg-image có display:block nên phải tắt hẳn bằng style
     img.after(box);
   }
 
@@ -150,6 +151,7 @@
     img.dataset.imageAttempt = String(attempt);
     delete img.dataset.imageFailed;
     img.hidden = false;
+    img.style.display = "";
     box.remove();
     // Thêm tham số để trình duyệt chắc chắn gửi lại request (URL cũ có thể đã hỏng trong cache).
     img.src = base + (base.indexOf("?") === -1 ? "?" : "&") + "retry=" + attempt;
