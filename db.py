@@ -74,9 +74,14 @@ MAX_PINNED_PER_CONVERSATION = 5
 # để không lộ ai là người chặn.
 BLOCKED_REQUEST_MESSAGE = "Không thể gửi lời mời kết bạn cho người dùng này."
 
-# Hai mã lỗi MySQL chỉ có nghĩa "thử lại được" với các transaction ngắn dưới đây:
-# 1213 = deadlock (InnoDB đã tự rollback transaction này), 1205 = hết hạn chờ khoá.
-DEADLOCK_ERRNOS = (1213, 1205)
+# Các mã lỗi chỉ có nghĩa "chạy lại transaction được" với những transaction ngắn được bọc ở
+# dưới (tên biến giữ nguyên cho tương thích):
+#   1213 = deadlock — InnoDB/MariaDB đã tự rollback trọn transaction này;
+#   1205 = hết hạn chờ khoá (lock wait timeout);
+#   1020 = "Record has changed since last read" — CHỈ MariaDB: transaction đã đọc một hàng rồi
+#          hàng đó bị đổi/xoá trước khi ghi, MariaDB yêu cầu chạy lại transaction. MySQL 8.4
+#          không bao giờ trả mã này, nên thêm vào không đổi hành vi trên MySQL.
+DEADLOCK_ERRNOS = (1213, 1205, 1020)
 DEADLOCK_MAX_ATTEMPTS = 3  # 1 lần chạy + tối đa 2 lần thử lại
 DEADLOCK_RETRY_DELAY_SECONDS = 0.015  # 15 ms, 30 ms cho hai lần thử lại
 
@@ -377,7 +382,7 @@ def _lock_users(cursor: Any, first_id: int, second_id: int) -> set[int]:
 
 
 def _retry_on_deadlock(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Chạy lại một transaction ngắn khi MySQL báo deadlock/hết hạn chờ khoá.
+    """Chạy lại một transaction ngắn khi CSDL báo deadlock/hết hạn chờ khoá/hàng bị đổi.
 
     Deadlock (1213) luôn làm InnoDB rollback TRỌN transaction bị chọn, nên chạy lại
     nguyên hàm là an toàn (không có thay đổi nào được ghi dở). Dù thứ tự khoá đã được
@@ -385,8 +390,10 @@ def _retry_on_deadlock(func: Callable[..., Any]) -> Callable[..., Any]:
     lock của ``INSERT``/``DELETE`` trên cùng chỉ mục), nên các hàm ghi có khoá hai người
     được bọc ở đây: tối đa ``DEADLOCK_MAX_ATTEMPTS`` lần, chờ 15/30 ms.
 
-    Lỗi khác (kể cả ``ValueError``) được ném nguyên như trước — chỉ hai errno trong
-    ``DEADLOCK_ERRNOS`` mới được thử lại.
+    Lỗi khác (kể cả ``ValueError``) được ném nguyên như trước — chỉ các errno trong
+    ``DEADLOCK_ERRNOS`` mới được thử lại. Mọi hàm được bọc ở đây chỉ ghi CSDL trong một
+    transaction ngắn, có khoá hai người (``_lock_users``), nên chạy lại nguyên hàm là an
+    toàn: transaction cũ đã được ``with conn:`` rollback trước khi lỗi ra tới đây.
     """
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
