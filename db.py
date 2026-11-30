@@ -61,6 +61,8 @@ MAX_LOCATION_LEN = 120  # VARCHAR(120)
 MAX_LANGUAGE_LEN = 40  # VARCHAR(40)
 MAX_PROFILE_PIC_LEN = 255  # VARCHAR(255)
 MAX_TEXT_BYTES = 65535  # cột TEXT
+# Cột message_attachments.width/height là INT UNSIGNED — trần giá trị ghi được
+MAX_ATTACHMENT_DIMENSION = 4_294_967_295
 
 PASSWORD_MIN_LEN = 6
 PASSWORD_MAX_LEN = 128
@@ -343,6 +345,16 @@ def _check_positive_int(value: Any, name: str) -> int:
     result = _check_non_negative_int(value, name)
     if result == 0:
         raise ValueError(f"{name} phải là số nguyên dương (nhận {value!r}).")
+    return result
+
+
+def _check_optional_dimension(value: Any, name: str) -> int | None:
+    """Kích thước ảnh: ``None`` (chưa đo) hoặc số nguyên dương vừa cột ``INT UNSIGNED``."""
+    if value is None:
+        return None
+    result = _check_positive_int(value, name)
+    if result > MAX_ATTACHMENT_DIMENSION:
+        raise ValueError(f"{name} vượt giới hạn cột INT UNSIGNED (nhận {value!r}).")
     return result
 
 
@@ -1193,12 +1205,17 @@ def send_image_message(
     mime: str,
     byte_size: int,
     reply_to_id: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> int:
     """Ghi một tin **chỉ có ảnh** (``body = ''``) + dòng ``message_attachments``.
 
     File đã được ghi ra đĩa trước khi gọi; nếu hàm này ném lỗi thì phía gọi (``app.py``)
     xoá file vừa ghi. ``body = ''`` ở đây KHÔNG phải dấu hiệu "đã thu hồi" — mọi nơi phân
     biệt bằng ``deleted_at`` hoặc ``attachment``.
+
+    ``width``/``height`` là kích thước ảnh **sau khi xoay** theo EXIF (``None`` khi tệp không
+    đọc được header) — giao diện dùng để chừa chỗ trước khi ảnh tải xong.
 
     Returns:
         Id tin nhắn vừa tạo.
@@ -1214,6 +1231,10 @@ def send_image_message(
     storage_name = _check_str(storage_name, "storage_name", 120)
     mime = _check_str(mime, "mime", 32)
     byte_size = _check_positive_int(byte_size, "byte_size")
+    width = _check_optional_dimension(width, "width")
+    height = _check_optional_dimension(height, "height")
+    if (width is None) != (height is None):
+        raise ValueError("width và height phải cùng có giá trị hoặc cùng để trống.")
     if reply_to_id is not None:
         reply_to_id = _check_positive_int(reply_to_id, "reply_to_id")
 
@@ -1238,9 +1259,10 @@ def send_image_message(
         )
         message_id = int(cursor.lastrowid or 0)
         cursor.execute(
-            "INSERT INTO message_attachments (message_id, storage_name, mime, byte_size)"
-            " VALUES (%s, %s, %s, %s)",
-            (message_id, storage_name, mime, byte_size),
+            "INSERT INTO message_attachments"
+            " (message_id, storage_name, mime, byte_size, width, height)"
+            " VALUES (%s, %s, %s, %s, %s, %s)",
+            (message_id, storage_name, mime, byte_size, width, height),
         )
         conn.commit()
         return message_id
@@ -1265,6 +1287,10 @@ _ATTACHMENT_FIELDS = (
     " AS attachment_mime, "
     "(SELECT att.byte_size FROM message_attachments att WHERE att.message_id = m.id)"
     " AS attachment_bytes, "
+    "(SELECT att.width FROM message_attachments att WHERE att.message_id = m.id)"
+    " AS attachment_width, "
+    "(SELECT att.height FROM message_attachments att WHERE att.message_id = m.id)"
+    " AS attachment_height, "
     "(SELECT ra.message_id FROM message_attachments ra WHERE ra.message_id = r.id)"
     " AS reply_attachment_id"
 )
@@ -1560,6 +1586,38 @@ def get_attachment(attachment_id: int) -> dict[str, Any] | None:
         )
         row = cursor.fetchone()
     return cast("dict[str, Any]", row) if row else None
+
+
+def list_attachments_without_dimensions() -> list[dict[str, Any]]:
+    """Các ảnh CHƯA có kích thước (``width IS NULL``) — dữ liệu cho script backfill."""
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            "SELECT a.message_id, a.storage_name FROM message_attachments a "
+            "WHERE a.width IS NULL ORDER BY a.message_id"
+        )
+        return cast("list[dict[str, Any]]", cursor.fetchall())
+
+
+def set_attachment_dimensions(message_id: int, width: int, height: int) -> bool:
+    """Điền kích thước cho một đính kèm **chưa** có (chạy lại không đổi gì).
+
+    Returns:
+        ``True`` nếu lần này thực sự ghi (dòng còn ``width IS NULL``), ``False`` nếu đã có.
+    """
+    message_id = _check_positive_int(message_id, "message_id")
+    width = _check_optional_dimension(width, "width")
+    height = _check_optional_dimension(height, "height")
+    if width is None or height is None:
+        raise ValueError("width và height không được để trống.")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE message_attachments SET width = %s, height = %s"
+            " WHERE message_id = %s AND width IS NULL",
+            (width, height, message_id),
+        )
+        changed = cursor.rowcount > 0
+        conn.commit()
+        return changed
 
 
 def count_messages(user_id: int, peer_id: int) -> int:

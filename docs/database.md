@@ -13,8 +13,9 @@
   `pinned_at` (NULL = chưa ghim; thu hồi tin thì đặt lại NULL).
 - `message_attachments` — **một ảnh cho mỗi tin**: `message_id` là khoá chính **và** khoá ngoại trỏ
   `messages` (`ON DELETE CASCADE`), `storage_name` (tên file do server sinh), `mime`, `byte_size`,
-  `created_at`. Thu hồi tin thì dòng này bị xoá cùng và file trên đĩa bị xoá trong `app.py`
-  (xem [images.md](images.md)).
+  `width`/`height` (kích thước ảnh **sau khi áp EXIF Orientation**; `NULL` = chưa đo — điền bằng
+  `scripts/backfill_image_dims.py`), `created_at`. Thu hồi tin thì dòng này bị xoá cùng và file trên
+  đĩa bị xoá trong `app.py` (xem [images.md](images.md)).
 - `user_blocks` — `(blocker_id, blocked_id)` là khoá chính, FK `ON DELETE CASCADE`, CHECK không tự
   chặn mình; chặn một chiều nhưng hiệu ứng hai chiều (lời mời, gợi ý, tìm kiếm), hộp thư chỉ của
   người chặn bị ẩn.
@@ -46,14 +47,17 @@ trong `migrations/` thay vì xoá dữ liệu:
 | `002_add_message_reactions.sql` | bảng `message_reactions` |
 | `003_blocks_pins_session_version.sql` | `users.session_version`, `messages.pinned_at`, bảng `user_blocks` |
 | `004_message_attachments.sql` | bảng `message_attachments` (ảnh chat) — không sửa cột/bảng cũ |
+| `005_message_attachment_dimensions.sql` | `message_attachments.width/height` (kích thước ảnh để chừa chỗ khi hiển thị) |
 
-Thứ tự chạy 001 → 004. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
+Thứ tự chạy 001 → 005. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
 (MariaDB có `ADD COLUMN IF NOT EXISTS`, MySQL 8 thì không, nên cột được kiểm qua `information_schema`
 rồi `PREPARE`/`EXECUTE`; bảng dùng `CREATE TABLE IF NOT EXISTS`).
 
 **Nâng cấp từ bản cũ:** migration `003` thêm `users.session_version`, `messages.pinned_at` và bảng
 `user_blocks`. Sau khi chạy, **mọi phiên đăng nhập cũ bị đăng xuất đúng một lần** (cookie cũ không
 có `sv` nên không khớp `session_version`) — hãy đăng nhập lại. Migration `004` chỉ thêm bảng mới nên
-không ảnh hưởng phiên hay dữ liệu tin nhắn cũ.
+không ảnh hưởng phiên hay dữ liệu tin nhắn cũ. Migration `005` thêm hai cột `NULL` nên cũng không đổi
+dữ liệu; ảnh cũ hiển thị đúng tỉ lệ bằng CSS và có thể giật một lần khi tải, chạy
+`python scripts/backfill_image_dims.py` (thêm `--dry-run` để xem trước) để điền kích thước.
 
 Kiểm thử lược đồ/migration: [testing.md](testing.md) (`tests/test_schema.py`, `tests/test_migration.py`).
