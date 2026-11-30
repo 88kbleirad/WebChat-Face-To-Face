@@ -29,10 +29,33 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
 - **Metadata**: trước khi ghi, **EXIF/XMP/IPTC và chú thích bị tước bỏ** (JPEG: APP1/APP13/COM;
   PNG: `eXIf`/`tEXt`/`iTXt`/`zTXt`/`tIME`; WEBP: chunk `EXIF`/`XMP `) nên **toạ độ GPS, thông tin
   thiết bị và ảnh thu nhỏ không còn trong tệp** phục vụ qua `/media`. Phần dữ liệu nén không bị
-  giải mã/nén lại (giữ nguyên chất lượng); JPEG chỉ **giữ lại thẻ `Orientation` (1..8)** để ảnh
-  chụp dọc không bị xoay sai. Tệp không phân tích được thì ghi nguyên byte.
+  giải mã/nén lại (giữ nguyên chất lượng); JPEG **giữ lại thẻ `Orientation` 2..8** để ảnh chụp dọc
+  không bị xoay sai. Tệp không phân tích được thì ghi nguyên byte. App **không dùng Pillow**: kích
+  thước đọc từ header bằng `image_dims.py` (PNG `IHDR`, JPEG `SOF`, GIF LSD, WEBP `VP8X`/`VP8 `/`VP8L`).
+- **Kích thước & chừa chỗ**: lúc upload, `image_dims.displayed_size` đọc rộng/cao từ header (không
+  giải mã) và **đổi chỗ nếu JPEG có `Orientation` 5..8** (đúng cái người xem thấy); ảnh khai báo
+  **> 40 megapixel** bị từ chối (**400**, không ghi gì) — chặn ảnh "bom" mà không cần giải mã.
+  Cặp `width/height` lưu vào `message_attachments` (migration `005`). Server tính kích thước hiển thị
+  bằng `fit_within(w, h, 400, 300)` — thu vừa khung, **không phóng to** (50×50 hiện 50×50,
+  300×2000 hiện 45×300, 2000×300 hiện 400×60). JSON trả `url`/`width`/`height`/`display_width`/
+  `display_height`; `<img>` mang `width`/`height` hiển thị + `loading="lazy"` + `decoding="async"`
+  nên trình duyệt **chừa đúng chỗ trước khi ảnh tải xong** (không giật bố cục khi WebSocket/poll
+  chèn tin mới, khi bấm “Tải tin cũ hơn”, và khi đang ở cuối cuộc trò chuyện). CSS: `max-width:
+  min(100%, 400px)`, `max-height: 300px`, `height: auto`, `object-fit: contain` (tỉ lệ lấy từ cặp
+  thuộc tính). Ảnh cũ chưa có kích thước (`NULL`) hiển thị đúng tỉ lệ bằng CSS và **có thể giật một
+  lần**; điền bằng `python scripts/backfill_image_dims.py` (idempotent, `--dry-run`, không sửa tệp).
+- **Xem lớn (lightbox)**: bấm ảnh → lớp phủ tối đa **90vw/90vh**, `object-fit: contain`, đóng bằng
+  **Esc** / bấm nền / nút đóng, focus **trả về ảnh**, có link **Mở ảnh gốc** (`target="_blank"`,
+  `rel="noopener noreferrer"`). Toàn bộ trong `static/app.js` (delegation + `createElement`/
+  `textContent`, không handler inline, không `<style>` mới ⇒ CSP giữ nguyên).
+- **Ảnh lỗi**: bắt bằng listener `error` ở pha **capture** (ảnh lỗi trước khi script chạy thì kiểm
+  `img.complete && naturalWidth === 0` lúc khởi tạo) → ẩn hẳn `<img>` và hiện hộp giữ **đúng chỗ đã
+  chừa** với chữ “Không tải được ảnh” + nút **Thử lại** (thêm tham số `retry=` để trình duyệt chắc
+  chắn gửi lại request).
 - **Hạn chế**: chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
-  mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
+  mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`. Ảnh đã lưu trước bản tước metadata
+  vẫn còn EXIF trong tệp (script backfill chỉ điền kích thước, không sửa tệp).
 
 Bảng dữ liệu liên quan: [database.md](database.md). Kiểm thử: [testing.md](testing.md)
-(`tests/test_images.py`, `tests/test_images_browser.py`).
+(`tests/test_image_dims.py`, `tests/test_image_display.py`, `tests/test_images.py`,
+`tests/test_images_browser.py`).
