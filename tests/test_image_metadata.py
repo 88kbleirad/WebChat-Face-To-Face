@@ -219,9 +219,8 @@ def test_jpeg_without_orientation_loses_the_whole_exif(client, upload_dir):
 def test_png_text_and_exif_chunks_are_removed(client, upload_dir):
     """``tEXt``/``eXIf`` bị bỏ; ``IHDR``/``IDAT``/``IEND`` giữ nguyên byte và CRC.
 
-    ``eXIf`` ở đây là TIFF **không có thẻ Orientation** nên đường xử lý là tước metadata
-    không giải mã/nén lại (ảnh có Orientation ≠ 1 được xoay rồi ghi lại — xem
-    ``tests/test_image_display.py``).
+    ``eXIf`` ở đây là TIFF **không có thẻ Orientation**; app chỉ đọc header rồi tước metadata
+    (không giải mã/nén lại ảnh — xem ``tests/test_image_display.py``).
     """
     plain_tiff = b"II*\x00" + (8).to_bytes(4, "little") + (0).to_bytes(2, "little") + (0).to_bytes(4, "little")
     original = (

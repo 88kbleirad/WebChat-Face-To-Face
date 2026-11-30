@@ -30,6 +30,7 @@ from conftest import (
     count_rows,
     make_user,
 )
+from test_image_dims import _gif_header_only, _png_header_only, _webp_vp8x  # tệp thử header
 
 PASSWORD = "matkhau123"
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
@@ -210,8 +211,12 @@ def test_upload_stores_original_and_display_size(client, upload_dir, size, expec
     assert _dimensions(int(attachment["id"])) == size, "kích thước phải được ghi vào DB"
 
 
-def test_exif_orientation_is_applied_before_metadata_is_stripped(client, upload_dir):
-    """Ảnh chụp dọc (Orientation=6): điểm ảnh được xoay, kích thước lưu là kích thước SAU xoay."""
+def test_orientation_is_reflected_in_stored_dimensions(client, upload_dir):
+    """Ảnh chụp dọc (Orientation=6): kích thước lưu là kích thước SAU đổi chỗ.
+
+    App không có Pillow nên không xoay điểm ảnh: tệp giữ nguyên 400×200 + thẻ Orientation 6
+    (trình duyệt tự xoay), và kích thước ghi vào DB phải là cái người xem thấy — (200, 400).
+    """
     an, binh = _pair()
     assert _login(client, "a@example.com").status_code == 302
     resp = _upload(client, binh["id"], _jpeg(400, 200, orientation=6))
@@ -223,8 +228,8 @@ def test_exif_orientation_is_applied_before_metadata_is_stripped(client, upload_
     assert _dimensions(int(attachment["id"])) == (200, 400)
 
     with Image.open(_stored_file(upload_dir)) as stored:
-        assert stored.size == (200, 400), "tệp lưu phải đã xoay"
-        assert stored.getexif().get(0x0112) in (None, 1), "EXIF Orientation phải bị bỏ"
+        assert stored.size == (400, 200), "app không giải mã ⇒ điểm ảnh giữ nguyên"
+        assert stored.getexif().get(0x0112) == 6, "Orientation 2..8 phải được giữ để trình duyệt xoay"
 
 
 def test_animated_images_keep_their_frames(client, upload_dir):
@@ -246,12 +251,12 @@ def test_animated_images_keep_their_frames(client, upload_dir):
 
 
 def test_too_many_pixels_is_rejected_without_writing(client, upload_dir):
-    """48 megapixel (tệp nhỏ, giải mã ra rất lớn) ⇒ 400, không tệp, không dòng, không tin nhắn."""
+    """Khai báo 48 megapixel trong header (tệp ~70 byte) ⇒ 400, không ghi tệp/dòng/tin."""
     an, binh = _pair()
     assert _login(client, "a@example.com").status_code == 302
     before = count_rows("messages")
 
-    resp = _upload(client, binh["id"], _png(8000, 6000, mode="L"), filename="bom.png")
+    resp = _upload(client, binh["id"], _png_header_only(8000, 6000), filename="bom.png")
 
     assert resp.status_code == 400, resp.get_data(as_text=True)
     assert "megapixel" in resp.get_data(as_text=True)
@@ -260,14 +265,28 @@ def test_too_many_pixels_is_rejected_without_writing(client, upload_dir):
 
 
 def test_pixel_cap_accepts_just_below_limit(client, upload_dir):
-    """Ảnh 40 MP trừ một chút vẫn nhận (trần là 40 MP)."""
+    """40 MP trừ một chút vẫn nhận (trần là 40 MP); kích thước lấy từ header, không giải mã."""
     an, binh = _pair()
     assert _login(client, "a@example.com").status_code == 302
-    resp = _upload(client, binh["id"], _png(8000, 4999, mode="L"), filename="to.png")
+    resp = _upload(client, binh["id"], _png_header_only(8000, 4999), filename="to.png")
     assert resp.status_code == 201, resp.get_data(as_text=True)
     attachment = resp.get_json()["message"]["attachment"]
     assert (attachment["width"], attachment["height"]) == (8000, 4999)
     assert (attachment["display_width"], attachment["display_height"]) == (400, 250)
+
+
+def test_unreadable_header_still_uploads_without_dimensions(client, upload_dir):
+    """Ảnh chỉ có chữ ký (header không đọc được) vẫn lưu như trước, kích thước để NULL."""
+    an, binh = _pair()
+    assert _login(client, "a@example.com").status_code == 302
+    payload = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    resp = _upload(client, binh["id"], payload, filename="x.png")
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    attachment = resp.get_json()["message"]["attachment"]
+    assert attachment["width"] is None and attachment["height"] is None
+    assert attachment["display_width"] is None and attachment["display_height"] is None
+    assert _dimensions(int(attachment["id"])) == (None, None)
+    assert _stored_file(upload_dir).read_bytes() == payload
 
 
 # --- 3. macro (HTML) và JSON phải khớp nhau ---------------------------------------------
