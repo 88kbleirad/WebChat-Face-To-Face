@@ -534,9 +534,15 @@ th { color: var(--muted); font-weight: 600; }
   border: 1px solid var(--border);
   color: inherit;
   border-radius: 6px;
-  padding: 2px 8px;
+  padding: 4px 8px;
   font-size: 11px;
   cursor: pointer;
+  /* Nút nhỏ là điểm chạm trên điện thoại (luôn hiện khi @media (hover: none)): cao ≥ 24 px
+     như chip ghim; canh chữ giữa để bề rộng không đổi. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
 }
 .mini:hover { background: rgba(127, 127, 127, .18); }
 

@@ -17,7 +17,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4 lẫn Chromium nên c
 |---|---|
 | `test_app_config.py` | Cấu hình bảo mật: khoá phiên, chế độ debug, cookie, giới hạn thân request |
 | `test_chat_features.py` | Chat: đã đọc/chưa đọc, hộp thư, đang nhập, trả lời, sửa |
-| `test_chat_mobile_layout.py` | Bố cục 375 px thanh “Đã ghim” bằng Chromium thật (tràn ngang, nút “Gửi”, bề rộng chip) |
+| `test_chat_mobile_layout.py` | Bố cục 375 px thanh “Đã ghim” bằng Chromium thật (tràn ngang, nút “Gửi”, bề rộng chip) và **tap target** nút trong bong bóng tin (cao ≥ 24 px) |
 | `test_concurrency.py` | 10 thread gửi tin nhắn: không mất dữ liệu, không rò connection |
 | `test_connection_errors.py` | Lỗi kết nối: `DatabaseConnectionError` tiếng Việt, không lộ mật khẩu; mặc định khi thiếu `DB_*` (tài khoản ít quyền `webchat_app`, không phải `root`) + cảnh báo nêu tên từng biến thiếu |
 | `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |

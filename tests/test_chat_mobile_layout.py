@@ -31,6 +31,7 @@ MEASURE = """
   const doc = document.scrollingElement;
   const btn = document.querySelector('#send-btn');
   const chips = [...document.querySelectorAll('#pinned-list .pinned-jump')];
+  const actions = [...document.querySelectorAll('.msg-actions button')];
   const rect = (el) => { const b = el.getBoundingClientRect();
     return {left: +b.left.toFixed(1), right: +b.right.toFixed(1), width: +b.width.toFixed(1)}; };
   return {
@@ -40,6 +41,8 @@ MEASURE = """
     viewportWidth: window.innerWidth,
     chipCount: chips.length,
     chipWidths: chips.map(c => rect(c).width),
+    actionSizes: actions.map(b => ({width: +b.getBoundingClientRect().width.toFixed(1),
+                                    height: +b.getBoundingClientRect().height.toFixed(1)})),
     send: btn ? rect(btn) : null,
   };
 }
@@ -133,3 +136,22 @@ def test_short_pinned_chip_keeps_its_natural_width_at_375px(mobile_page, live_se
     assert measured["chipWidths"][0] < 150, (
         f"mục ghim ngắn bị kéo rộng thành {measured['chipWidths'][0]} px"
     )
+
+
+def test_message_action_buttons_are_at_least_24px_tall_at_375px(mobile_page, live_server):
+    """Nút trong bong bóng tin (Trả lời/Cảm xúc/Ghim...) cao ≥ 24 px — đủ để chạm.
+
+    Trên màn cảm ứng các nút này **luôn hiện** (`@media (hover: none)`), nên chiều cao là
+    kích thước điểm chạm thật; trước đây chúng chỉ cao 18 px (đo trong báo cáo audit).
+    Đo trên bong bóng của **người kia** (B xem tin A gửi) — đúng như phép đo audit; bong bóng
+    của chính mình trong môi trường này có hộp dòng chữ cao hơn nên không dùng để canh.
+    """
+    an, binh = _two_friends()
+    db.send_message(an["id"], binh["id"], "tin để đo nút trong bong bóng")
+
+    measured = _open_chat(mobile_page, live_server, "b@example.com", an["id"])
+
+    assert measured["actionSizes"], measured
+    too_small = [size for size in measured["actionSizes"] if size["height"] < 24]
+    assert not too_small, f"nút trong bong bóng thấp hơn 24 px: {too_small}"
+    assert measured["overflowX"] <= 0, measured
