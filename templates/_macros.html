@@ -116,7 +116,9 @@
     {% endif %}
 
     {% if message.attachment_id and not message.deleted_at %}
-      <img class="msg-image" alt="Ảnh đính kèm" loading="lazy"
+      {% set display = image_display_size(message.attachment_width, message.attachment_height) %}
+      <img class="msg-image" alt="Ảnh đính kèm" loading="lazy" decoding="async"
+           {% if display %}width="{{ display[0] }}" height="{{ display[1] }}"{% endif %}
            src="{{ url_for('message_image', attachment_id=message.attachment_id) }}">
     {% endif %}
 
