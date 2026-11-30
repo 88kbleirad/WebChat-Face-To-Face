@@ -19,6 +19,11 @@ if str(REPO_ROOT) not in sys.path:
 # Mặc định dùng database test riêng; có thể ghi đè qua env DB_NAME
 os.environ.setdefault("DB_NAME", "webchat_db_test")
 os.environ.setdefault("FLASK_SECRET_KEY", "khoa-bi-mat-cho-test")
+# Bộ test cần TÀI KHOẢN ADMIN của database test (tạo/xoá database, TRUNCATE). Mặc định của
+# app giờ là tài khoản ít quyền `webchat_app` (db.DB_CONFIG_DEFAULTS) nên phải đặt rõ ở đây,
+# nếu không `pytest` trần sẽ kết nối bằng tài khoản không đủ quyền. CI cũng đặt root.
+os.environ.setdefault("DB_USER", "root")
+os.environ.setdefault("DB_PASSWORD", "")
 TEST_DB = os.environ["DB_NAME"]
 
 if TEST_DB == "webchat_db":

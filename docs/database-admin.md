@@ -5,9 +5,11 @@ khôi phục ra đâu, và kiểm chứng bản sao lưu trước khi tin nó.
 
 ## 1. Tài khoản
 
-Trước đây app đọc `DB_USER`/`DB_PASSWORD` với mặc định `root` (`db.py:37-43`) và CI cũng chạy
-`root` (`tests/conftest.py` cần quyền tạo/xoá database). Từ nay, máy chủ thật dùng ba tài khoản
-tách vai; quyền tối thiểu:
+App đọc `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME` từ `.env`; thiếu biến nào thì
+**lấy giá trị mặc định và ghi cảnh báo nêu tên biến đó** (`db._db_config`). Mặc định của
+`DB_USER` là tài khoản ít quyền `webchat_app` — app **không** mặc định về `root`. CI vẫn chạy
+`root` (`tests/conftest.py` cần quyền tạo/xoá database) nhưng qua biến môi trường, không qua
+mặc định. Máy chủ thật dùng ba tài khoản tách vai; quyền tối thiểu:
 
 | Tài khoản (mặc định) | Quyền | Dùng cho |
 |---|---|---|
