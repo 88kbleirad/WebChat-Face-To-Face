@@ -51,4 +51,5 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   thành mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
 
 Bảng dữ liệu liên quan: [database.md](database.md). Kiểm thử: [testing.md](testing.md)
-(`tests/test_images.py`, `tests/test_images_browser.py`).
+(`tests/test_image_dims.py`, `tests/test_image_display.py`, `tests/test_images.py`,
+`tests/test_images_browser.py`).

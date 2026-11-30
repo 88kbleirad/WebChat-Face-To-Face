@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Điền ``message_attachments.width/height`` cho ảnh cũ — chạy nhiều lần cũng không đổi gì.
 
-Đọc tệp trong ``UPLOAD_DIR`` bằng Pillow để lấy kích thước hiển thị đúng như lúc upload
-(kích thước **sau khi xoay** theo EXIF Orientation), KHÔNG sửa tệp và không tải lại ảnh.
+Đọc **header** tệp trong ``UPLOAD_DIR`` (``image_dims.py`` — chỉ đọc vài chục byte đầu, không
+giải mã, không cần Pillow) để lấy kích thước **người xem thấy** (đổi chỗ theo EXIF Orientation),
+KHÔNG sửa tệp và không tải lại ảnh.
 
     python scripts/backfill_image_dims.py --dry-run   # xem trước, không ghi
     python scripts/backfill_image_dims.py             # ghi
@@ -25,14 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from PIL import Image  # noqa: E402
-
 import db  # noqa: E402
-
-# Phải khớp app.IMAGE_MAX_PIXELS (app.py): trần điểm ảnh chống decompression bomb.
-IMAGE_MAX_PIXELS = 40_000_000
-# Orientation 5..8 là các phép xoay 90°/270°: kích thước sau xoay là (cao, rộng).
-_ROTATING_ORIENTATIONS = (5, 6, 7, 8)
+import image_dims  # noqa: E402
 
 
 def _upload_root() -> Path:
@@ -41,24 +36,9 @@ def _upload_root() -> Path:
     return Path(raw).expanduser().resolve()
 
 
-def _orientation(image: Image.Image) -> int:
-    """Giá trị EXIF Orientation (1..8); 1 khi không có/không đọc được."""
-    try:
-        value = int(image.getexif().get(0x0112, 1) or 1)
-    except (AttributeError, TypeError, ValueError, OSError):
-        return 1
-    return value if 1 <= value <= 8 else 1
-
-
-def _measure(path: Path) -> tuple[int, int]:
-    """Kích thước (rộng, cao) của tệp **sau khi xoay** theo Orientation (không giải mã đủ)."""
-    with Image.open(path) as image:
-        width, height = image.size
-        if width * height > IMAGE_MAX_PIXELS:
-            raise ValueError(f"{width}×{height} điểm ảnh vượt trần {IMAGE_MAX_PIXELS}")
-        if _orientation(image) in _ROTATING_ORIENTATIONS:
-            width, height = height, width
-        return width, height
+def _measure(path: Path) -> tuple[int, int] | None:
+    """Kích thước (rộng, cao) người xem thấy của tệp; ``None`` nếu header không đọc được."""
+    return image_dims.displayed_size(path.read_bytes(), path.suffix)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,15 +62,18 @@ def main(argv: list[str] | None = None) -> int:
             missing += 1
             continue
         try:
-            width, height = _measure(target)
-        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            size = _measure(target)
+        except OSError as exc:
             unreadable += 1
             print(f"  ! message_id={row['message_id']}: {type(exc).__name__}: {exc}")
+            continue
+        if size is None:
+            unreadable += 1
             continue
         if args.dry_run:
             filled += 1
             continue
-        if db.set_attachment_dimensions(int(row["message_id"]), width, height):
+        if db.set_attachment_dimensions(int(row["message_id"]), size[0], size[1]):
             filled += 1
 
     label = "sẽ điền" if args.dry_run else "đã điền"
