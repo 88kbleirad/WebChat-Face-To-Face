@@ -77,5 +77,15 @@ jobs:
           print("đã tạo database webchat_db_test")
           PY
 
+      # Test sao lưu/khôi phục (tests/test_backup_restore.py) gọi mysqldump + mysql trên
+      # PATH; server vẫn là service mysql:8.4 ở trên. Runner có sẵn client thì bỏ qua bước cài.
+      - name: Cài MySQL client cho test sao lưu
+        run: |
+          if ! command -v mysqldump >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y mysql-client-core-8.0 || sudo apt-get install -y mysql-client
+          fi
+          mysqldump --version
+
       - name: Chạy pytest
         run: DB_NAME=webchat_db_test pytest -q

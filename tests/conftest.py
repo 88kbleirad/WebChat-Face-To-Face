@@ -6,6 +6,8 @@
   và bị TRUNCATE trước mỗi test để cách ly.
 """
 import os
+import secrets
+import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -201,3 +203,63 @@ def make_admin(user_id: int) -> None:
     }
     registered.add(email.strip().lower())
     os.environ["ADMIN_EMAILS"] = ",".join(sorted(registered))
+
+
+# --------------------------------------------------------------------------- #
+# Tài khoản MySQL ít quyền (scripts/create_db_users.sh)
+# --------------------------------------------------------------------------- #
+CREATE_DB_USERS_SCRIPT = REPO_ROOT / "scripts" / "create_db_users.sh"
+
+
+def admin_can_create_users() -> bool:
+    """Máy chủ có cho tài khoản admin tạo user không (CI: có; vài máy dev: không)."""
+    name = f"webchat_probe_{secrets.token_hex(4)}"
+    try:
+        with _admin_connection_scope() as conn, conn.cursor() as cursor:
+            cursor.execute(f"CREATE USER '{name}'@'%' IDENTIFIED BY 'probe-only'")
+            cursor.execute(f"DROP USER '{name}'@'%'")
+        return True
+    except mysql.connector.Error:
+        return False
+
+
+@pytest.fixture()
+def db_accounts():
+    """Ba tài khoản ít quyền tên ngẫu nhiên, tạo bằng chính script của repo; xoá sau test."""
+    if not CREATE_DB_USERS_SCRIPT.is_file():
+        pytest.fail(f"thiếu {CREATE_DB_USERS_SCRIPT.relative_to(REPO_ROOT)} (kế hoạch bước 3)")
+    if not admin_can_create_users():
+        pytest.skip("tài khoản admin của máy này không tạo được user (thiếu CREATE USER)")
+
+    suffix = secrets.token_hex(4)
+    names = {
+        "app": f"wct_app_{suffix}",
+        "migration": f"wct_mig_{suffix}",
+        "backup": f"wct_bak_{suffix}",
+    }
+    passwords = {key: secrets.token_hex(16) for key in names}
+    env = {
+        **os.environ,
+        "DB_ADMIN_USER": os.environ.get("DB_USER", "root"),
+        "DB_ADMIN_PASSWORD": os.environ.get("DB_PASSWORD", ""),
+        "DB_NAME": TEST_DB,
+        "DB_APP_USER": names["app"],
+        "DB_APP_PASSWORD": passwords["app"],
+        "DB_MIGRATION_USER": names["migration"],
+        "DB_MIGRATION_PASSWORD": passwords["migration"],
+        "DB_BACKUP_USER": names["backup"],
+        "DB_BACKUP_PASSWORD": passwords["backup"],
+    }
+    proc = subprocess.run(
+        ["bash", str(CREATE_DB_USERS_SCRIPT)], env=env, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, f"script tạo tài khoản lỗi:\n{proc.stdout}\n{proc.stderr}"
+    for secret in passwords.values():  # mật khẩu không được lộ ra output
+        assert secret not in proc.stdout + proc.stderr
+
+    try:
+        yield {"names": names, "passwords": passwords}
+    finally:
+        with _admin_connection_scope() as conn, conn.cursor() as cursor:
+            for name in names.values():
+                cursor.execute(f"DROP USER IF EXISTS '{name}'@'%'")

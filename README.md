@@ -88,3 +88,4 @@ Test tự dựng DB test từ `schema.sql` và từ chối chạy trên `webchat
 - [Ảnh trong chat](docs/images.md)
 - [Bảo mật và triển khai](docs/security.md)
 - [Kiểm thử](docs/testing.md)
+- [Quản trị database: tài khoản, sao lưu, khôi phục](docs/database-admin.md)
