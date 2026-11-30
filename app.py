@@ -155,6 +155,9 @@ SEARCH_WINDOW_SECONDS = 60
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
 UPLOAD_LIMIT = 30  # 30 ảnh / 5 phút / người dùng
 UPLOAD_WINDOW_SECONDS = 300
+# Trần TỔNG dung lượng ảnh của MỘT người: chỉ tính ảnh còn trong CSDL (thu hồi tin là trả lại
+# dung lượng). Đổi bằng biến môi trường IMAGE_QUOTA_MB (số nguyên MB; 0 = không cho gửi ảnh).
+IMAGE_QUOTA_BYTES = 100 * 1024 * 1024
 
 # Hash giả cho email không tồn tại: vẫn băm để thời gian phản hồi không lộ email nào có thật.
 _DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(24))
@@ -590,11 +593,10 @@ def _upload_root() -> Path:
     return root
 
 
-def _store_image(stream: Any, ext: str) -> tuple[str, int]:
-    """Ghi ảnh vào ``<root>/<YYYY>/<MM>/<uuid4>.<ext>``; trả ``(storage_name, số byte)``.
+def _read_image_bytes(stream: Any) -> bytes:
+    """Đọc toàn bộ ảnh theo luồng, trần :data:`IMAGE_MAX_BYTES` (không tin ``Content-Length``).
 
-    Tên file do **server** sinh (không dùng tên client gửi, không có ``..``). Đọc theo
-    luồng với trần :data:`IMAGE_MAX_BYTES` để không tin ``Content-Length``.
+    Tách khỏi phần ghi tệp để còn kiểm hạn mức dung lượng **trước khi** ghi ra đĩa.
 
     Raises:
         _ImageTooLarge: Dữ liệu vượt trần.
@@ -602,6 +604,26 @@ def _store_image(stream: Any, ext: str) -> tuple[str, int]:
     data = stream.read(IMAGE_MAX_BYTES + 1)
     if len(data) > IMAGE_MAX_BYTES:
         raise _ImageTooLarge
+    return data
+
+
+def _image_quota_bytes() -> int:
+    """Trần TỔNG dung lượng ảnh của một người, đọc ``IMAGE_QUOTA_MB`` (mặc định 100 MB)."""
+    raw = (os.getenv("IMAGE_QUOTA_MB") or "").strip()
+    if not raw:
+        return IMAGE_QUOTA_BYTES
+    try:
+        megabytes = int(raw)
+    except ValueError:
+        return IMAGE_QUOTA_BYTES
+    return max(0, megabytes) * 1024 * 1024
+
+
+def _store_image(data: bytes, ext: str) -> tuple[str, int]:
+    """Ghi ảnh (đã đọc sẵn) vào ``<root>/<YYYY>/<MM>/<uuid4>.<ext>``; trả ``(storage_name, số byte)``.
+
+    Tên file do **server** sinh (không dùng tên client gửi, không có ``..``).
+    """
     now = datetime.now()
     storage_name = f"{now:%Y}/{now:%m}/{secrets.token_hex(16)}{ext}"
     target = _upload_root() / storage_name
@@ -1406,11 +1428,21 @@ def _api_send_image(
         return _error_result("reply_to phải là số nguyên.")
 
     try:
-        storage_name, byte_size = _store_image(upload.stream, ext)
+        data = _read_image_bytes(upload.stream)
     except _ImageTooLarge:
         return _error_result(
             f"Ảnh quá lớn (tối đa {IMAGE_MAX_BYTES // (1024 * 1024)} MB).", status=413
         )
+
+    quota = _image_quota_bytes()
+    if db.image_storage_bytes(user_id) + len(data) > quota:
+        return _error_result(
+            f"Bạn đã dùng hết dung lượng ảnh ({quota // (1024 * 1024)} MB). "
+            "Hãy thu hồi bớt ảnh cũ rồi thử lại.",
+            status=413,
+        )
+
+    storage_name, byte_size = _store_image(data, ext)
 
     try:
         message_id = db.send_image_message(

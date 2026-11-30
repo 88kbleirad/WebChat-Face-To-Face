@@ -1538,6 +1538,23 @@ def count_messages(user_id: int, peer_id: int) -> int:
         return int(row[0]) if row else 0
 
 
+def image_storage_bytes(user_id: int) -> int:
+    """Tổng byte của mọi ảnh còn trong CSDL do ``user_id`` gửi.
+
+    Thu hồi tin xoá hàng ``message_attachments`` nên dung lượng đã thu hồi được trả lại;
+    đây là cơ sở cho hạn mức dung lượng ảnh mỗi người (``app.IMAGE_QUOTA_BYTES``).
+    """
+    sender_id = _check_positive_int(user_id, "user_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT COALESCE(SUM(a.byte_size), 0) FROM message_attachments a "
+            "JOIN messages m ON m.id = a.message_id WHERE m.sender_id = %s",
+            (sender_id,),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
 def edit_message(user_id: int, peer_id: int, message_id: int, body: str) -> bool:
     """Sửa nội dung tin nhắn của chính mình trong ĐÚNG hội thoại đã cho.
 
