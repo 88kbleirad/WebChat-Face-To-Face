@@ -3,4 +3,5 @@ flask-socketio==5.7.2
 mysql-connector-python
 pandas
 matplotlib
+pillow==13.0.0
 python-dotenv

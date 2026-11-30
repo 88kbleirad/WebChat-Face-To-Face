@@ -26,13 +26,29 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   trả lời hiện `📷 Ảnh`; tìm trong hội thoại bằng chữ "ảnh" khớp mọi tin chỉ có ảnh.
 - **Một ảnh mỗi tin**: bảng `message_attachments` đặt khoá chính là `message_id` nên mỗi tin tối đa
   một ảnh (bảng tách riêng để sau này mở rộng nhiều ảnh mà không đổi `messages`).
-- **Metadata**: trước khi ghi, **EXIF/XMP/IPTC và chú thích bị tước bỏ** (JPEG: APP1/APP13/COM;
-  PNG: `eXIf`/`tEXt`/`iTXt`/`zTXt`/`tIME`; WEBP: chunk `EXIF`/`XMP `) nên **toạ độ GPS, thông tin
-  thiết bị và ảnh thu nhỏ không còn trong tệp** phục vụ qua `/media`. Phần dữ liệu nén không bị
-  giải mã/nén lại (giữ nguyên chất lượng); JPEG chỉ **giữ lại thẻ `Orientation` (1..8)** để ảnh
-  chụp dọc không bị xoay sai. Tệp không phân tích được thì ghi nguyên byte.
-- **Hạn chế**: chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
-  mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
+- **Xử lý khi lưu** (`app._process_image`): ảnh có EXIF `Orientation` ≠ 1 (ảnh chụp điện thoại)
+  được **xoay điểm ảnh TRƯỚC khi tước EXIF** rồi ghi lại một lần (JPEG/WebP chất lượng 95, giữ
+  ICC) — nếu không ảnh sẽ nằm ngang; ảnh còn lại **không giải mã/nén lại**, chỉ bỏ metadata
+  (JPEG: APP1/APP13/COM — chỉ giữ `Orientation` 2..8; PNG: `eXIf`/`tEXt`/`iTXt`/`zTXt`/`tIME`;
+  WEBP: chunk `EXIF`/`XMP `). Nhờ vậy **toạ độ GPS, thông tin thiết bị, ảnh thu nhỏ** không còn
+  trong tệp phục vụ qua `/media`. Ảnh động (GIF/WebP) giữ nguyên số khung; ảnh **> 40 megapixel**
+  bị từ chối (**400**, không ghi gì) để chống decompression bomb. Tệp không đọc được header (chỉ
+  có chữ ký) vẫn được lưu nguyên byte như trước.
+- **Kích thước**: `message_attachments.width/height` lưu kích thước **sau khi xoay**; server tính
+  kích thước hiển thị bằng `fit_within(w, h, 400, 300)` — thu vừa khung, **không phóng to**
+  (50×50 hiện 50×50, 300×2000 hiện 45×300, 2000×300 hiện 400×60). JSON trả
+  `width`/`height`/`display_width`/`display_height`; `<img>` mang `width`/`height` hiển thị để
+  trình duyệt **chừa đúng chỗ trước khi ảnh tải xong** (không giật khi polling 3 giây hay khi bấm
+  “Tải tin cũ hơn”). Ảnh cũ chưa có kích thước (`NULL`) vẫn đúng tỉ lệ nhờ CSS nhưng có thể giật
+  một lần; điền bằng `python scripts/backfill_image_dims.py` (idempotent, `--dry-run`).
+- **Xem lớn (lightbox)**: bấm ảnh → lớp phủ tối đa **90vw/90vh**, `object-fit: contain`, đóng
+  bằng **Esc** / bấm nền / nút đóng, focus **trả về ảnh**, có link **Mở ảnh gốc**
+  (`target="_blank"`, `rel="noopener noreferrer"`). Toàn bộ nằm trong `static/app.js` (không
+  handler inline). Ảnh lỗi hiện “**Không tải được ảnh**” + nút **Thử lại**, giữ đúng kích thước
+  đã chừa (bắt lỗi bằng listener `error` ở pha capture, kể cả ảnh lỗi trước khi script chạy).
+- **Hạn chế**: ảnh đã lưu từ trước bản này vẫn còn EXIF trong tệp (script chỉ điền kích thước,
+  không sửa tệp) — tệp mới thì sạch. Chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ
+  thành mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`.
 
 Bảng dữ liệu liên quan: [database.md](database.md). Kiểm thử: [testing.md](testing.md)
 (`tests/test_images.py`, `tests/test_images_browser.py`).
