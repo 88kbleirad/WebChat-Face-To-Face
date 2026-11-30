@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -415,3 +416,94 @@ def test_backfill_applies_exif_orientation_to_dimensions(client, upload_dir):
 
     assert "đã điền: 1" in _run_backfill(upload_dir)
     assert _dimensions(message_id) == (200, 400)
+
+
+# --- 6. biên 5 MiB: DUNG LƯỢNG TỆP ≠ ĐỘ PHÂN GIẢI ---------------------------------------
+
+
+def _png_of_size(width: int, height: int, total_bytes: int) -> bytes:
+    """PNG thật (IHDR mã hoá `width×height`) + chunk `tEXt` đệm để tệp có ĐÚNG `total_bytes`.
+
+    Chunk `tEXt` bị bước tước metadata bỏ nên tệp lưu lại nhỏ; nó chỉ để làm tệp *tải lên*
+    đúng dung lượng cần đo.
+    """
+    import struct
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + kind
+            + payload
+            + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+        )
+
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    idat = chunk(b"IDAT", zlib.compress(b"\x00" + bytes([20, 120, 200]) * width))
+    iend = chunk(b"IEND", b"")
+    signature = b"\x89PNG\r\n\x1a\n"
+    base = len(signature) + len(ihdr) + len(idat) + len(iend)
+    payload_len = total_bytes - base - 12  # 12 = 4 độ dài + 4 loại + 4 CRC của chunk tEXt
+    assert payload_len >= 4, f"tệp cơ sở đã {base} byte"
+    text = chunk(b"tEXt", b"pad\x00" + b"x" * (payload_len - 4))
+    data = signature + ihdr + idat + text + iend
+    assert len(data) == total_bytes
+    return data
+
+
+FIVE_MIB = 5 * 1024 * 1024
+
+
+def test_exactly_five_mib_file_is_accepted_measured_and_rendered(client, upload_dir):
+    """Tệp ĐÚNG 5 MiB (5.242.880 byte) phải qua được — trần 5 MiB là cho DUNG LƯỢNG TỆP.
+
+    Đo trước khi sửa: tệp 5.242.880 B bị 413 vì `request.max_content_length = 5 MiB` tính CẢ
+    phần bao multipart (~247 B) ⇒ ngưỡng thực tế chỉ ~5.242.633 B.
+    """
+    an, binh = _pair()
+    assert _login(client, "a@example.com").status_code == 302
+    payload = _png_of_size(300, 200, FIVE_MIB)
+    assert len(payload) == FIVE_MIB
+
+    resp = _upload(client, binh["id"], payload, filename="big.png")
+
+    assert resp.status_code == 201, resp.get_data(as_text=True)[:300]
+    attachment = resp.get_json()["message"]["attachment"]
+    assert (attachment["width"], attachment["height"]) == (300, 200)
+    assert (attachment["display_width"], attachment["display_height"]) == (300, 200)
+    assert _dimensions(int(attachment["id"])) == (300, 200)
+    stored = _stored_file(upload_dir).read_bytes()
+    assert len(stored) < 4096, "bước tước metadata phải bỏ chunk đệm"
+
+    html = client.get(f"/chat/{binh['id']}").get_data(as_text=True)
+    tag = IMG_TAG_RE.search(html)
+    assert tag, "trang chat phải render ảnh"
+    assert 'width="300"' in tag.group(0) and 'height="200"' in tag.group(0)
+
+
+def test_one_byte_over_five_mib_is_rejected_without_writing(client, upload_dir):
+    """5 MiB + 1 byte ⇒ 413 (do trần dung lượng TỆP), không tệp, không dòng, không tin."""
+    an, binh = _pair()
+    assert _login(client, "a@example.com").status_code == 302
+    before = count_rows("messages")
+
+    resp = _upload(client, binh["id"], _png_of_size(300, 200, FIVE_MIB + 1), filename="big.png")
+
+    assert resp.status_code == 413, resp.get_data(as_text=True)[:300]
+    assert count_rows("messages") == before
+    assert not list(upload_dir.rglob("*"))
+
+
+def test_five_mib_file_over_pixel_cap_is_rejected_by_resolution(client, upload_dir):
+    """Hai ngưỡng khác nhau: tệp 5 MiB vẫn bị **400** nếu ĐỘ PHÂN GIẢI > 40 MP.
+
+    `image_dims` đọc IHDR (8000×6000 = 48 MP) từ header, không giải mã.
+    """
+    an, binh = _pair()
+    assert _login(client, "a@example.com").status_code == 302
+    payload = _png_of_size(8000, 6000, FIVE_MIB)
+
+    resp = _upload(client, binh["id"], payload, filename="megapixel.png")
+
+    assert resp.status_code == 400, resp.get_data(as_text=True)[:300]
+    assert "megapixel" in resp.get_data(as_text=True)
+    assert not list(upload_dir.rglob("*"))
