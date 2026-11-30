@@ -585,6 +585,193 @@ def _sniff_image(head: bytes) -> tuple[str, str] | None:
     return None
 
 
+# Metadata bị bỏ trước khi ghi ảnh ra đĩa: EXIF/XMP (APP1), IPTC (APP13), chú thích (COM)
+# ở JPEG; các chunk văn bản/EXIF ở PNG; EXIF/XMP ở WEBP. Nhờ vậy toạ độ GPS, thông tin
+# thiết bị và ảnh thu nhỏ trong EXIF không còn nằm trong tệp phục vụ qua ``/media``.
+_JPEG_DROP_MARKERS = (0xE1, 0xED, 0xFE)
+_PNG_DROP_CHUNKS = (b"eXIf", b"tEXt", b"iTXt", b"zTXt", b"tIME")
+_WEBP_DROP_CHUNKS = (b"EXIF", b"XMP ")
+
+
+def _jpeg_exif_orientation(payload: bytes) -> tuple[int, bool] | None:
+    """Đọc thẻ ``Orientation`` (0x0112) của một APP1 EXIF; trả ``(giá trị, little_endian)``.
+
+    ``None`` khi payload không phải EXIF đọc được hoặc không có thẻ — khi đó cả khối EXIF
+    bị bỏ, không giữ lại byte nào.
+    """
+    if not payload.startswith(b"Exif\x00\x00"):
+        return None
+    tiff = payload[6:]
+    if len(tiff) < 8:
+        return None
+    if tiff[:2] == b"II":
+        little = True
+    elif tiff[:2] == b"MM":
+        little = False
+    else:
+        return None
+    order = "little" if little else "big"
+
+    def u16(offset: int) -> int:
+        return int.from_bytes(tiff[offset : offset + 2], order)
+
+    def u32(offset: int) -> int:
+        return int.from_bytes(tiff[offset : offset + 4], order)
+
+    if u16(2) != 0x002A:
+        return None
+    ifd0 = u32(4)
+    if ifd0 + 2 > len(tiff):
+        return None
+    count = u16(ifd0)
+    if ifd0 + 2 + count * 12 > len(tiff):
+        return None
+    for index in range(count):
+        entry = ifd0 + 2 + index * 12
+        if u16(entry) != 0x0112:
+            continue
+        if u16(entry + 2) != 3:  # kiểu SHORT
+            return None
+        value = u16(entry + 8)
+        return (value, little) if 1 <= value <= 8 else None
+    return None
+
+
+def _jpeg_orientation_only_exif(orientation: int, little: bool) -> bytes:
+    """APP1 EXIF tối giản: **chỉ** có thẻ Orientation, không GPS/thiết bị/ảnh thu nhỏ.
+
+    Giữ Orientation để ảnh chụp dọc không bị xoay sai khi trình duyệt áp EXIF; mọi thứ
+    khác của EXIF gốc bị loại bỏ hẳn khỏi tệp.
+    """
+    order = "little" if little else "big"
+
+    def u16(value: int) -> bytes:
+        return value.to_bytes(2, order)
+
+    def u32(value: int) -> bytes:
+        return value.to_bytes(4, order)
+
+    entry = u16(0x0112) + u16(3) + u32(1) + u16(orientation) + b"\x00\x00"
+    tiff = (b"II" if little else b"MM") + u16(0x002A) + u32(8) + u16(1) + entry + u32(0)
+    return b"Exif\x00\x00" + tiff
+
+
+def _strip_jpeg_metadata(data: bytes) -> bytes:
+    """Bỏ APP1 (EXIF/XMP), APP13 (IPTC), COM; đổi APP1 EXIF thành bản chỉ còn Orientation.
+
+    Không giải mã và không nén lại: dữ liệu nén sau ``SOS`` được sao nguyên. Tệp hỏng thì
+    trả nguyên bản — hàm này không bao giờ làm mất ảnh.
+    """
+    out = bytearray(data[:2])
+    pos = 2
+    while pos + 1 < len(data):
+        if data[pos] != 0xFF:
+            return data
+        marker_pos = pos + 1
+        while marker_pos < len(data) and data[marker_pos] == 0xFF:
+            marker_pos += 1
+        if marker_pos >= len(data):
+            return data
+        marker = data[marker_pos]
+        if marker == 0xDA:  # SOS: phần còn lại là dữ liệu nén, giữ nguyên
+            out += data[pos:]
+            return bytes(out)
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # marker không có trường độ dài
+            out += data[pos : marker_pos + 1]
+            pos = marker_pos + 1
+            continue
+        if marker_pos + 3 > len(data):
+            return data
+        length = int.from_bytes(data[marker_pos + 1 : marker_pos + 3], "big")
+        end = marker_pos + 1 + length
+        if length < 2 or end > len(data):
+            return data
+        if marker in _JPEG_DROP_MARKERS:
+            if marker == 0xE1:
+                found = _jpeg_exif_orientation(bytes(data[marker_pos + 3 : end]))
+                if found is not None:
+                    segment = _jpeg_orientation_only_exif(*found)
+                    out += b"\xff\xe1" + (len(segment) + 2).to_bytes(2, "big") + segment
+        else:
+            out += data[pos:end]
+        pos = end
+    return data
+
+
+def _strip_png_metadata(data: bytes) -> bytes:
+    """Bỏ chunk chữ/EXIF của PNG (``eXIf``, ``tEXt``, ``iTXt``, ``zTXt``, ``tIME``).
+
+    Giữ nguyên các chunk ảnh và CRC của chúng; tệp hỏng/thiếu ``IEND`` thì trả nguyên bản.
+    """
+    out = bytearray(data[:8])
+    pos = 8
+    saw_iend = False
+    while pos + 8 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8]
+        end = pos + 12 + length
+        if end > len(data):
+            return data
+        if kind not in _PNG_DROP_CHUNKS:
+            out += data[pos:end]
+        pos = end
+        if kind == b"IEND":
+            saw_iend = True
+            break
+    if not saw_iend or pos != len(data):
+        return data
+    return bytes(out) if len(out) != len(data) else data
+
+
+def _strip_webp_metadata(data: bytes) -> bytes:
+    """Bỏ chunk ``EXIF``/``XMP `` của WEBP và xoá cờ tương ứng trong ``VP8X``.
+
+    RIFF không có chunk nào bị bỏ thì trả nguyên bản; tệp hỏng thì trả nguyên bản.
+    """
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return data
+    chunks = bytearray()
+    pos = 12
+    dropped = False
+    while pos + 8 <= len(data):
+        kind = data[pos : pos + 4]
+        size = int.from_bytes(data[pos + 4 : pos + 8], "little")
+        end = pos + 8 + size + (size & 1)
+        if end > len(data):
+            return data
+        if kind in _WEBP_DROP_CHUNKS:
+            dropped = True
+        else:
+            chunk = data[pos:end]
+            if kind == b"VP8X" and len(chunk) >= 9:
+                # Byte cờ của VP8X: 0x08 = có EXIF, 0x04 = có XMP.
+                chunk = chunk[:8] + bytes([chunk[8] & ~0x0C]) + chunk[9:]
+            chunks += chunk
+        pos = end
+    if not dropped or pos != len(data):
+        return data
+    return b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"WEBP" + bytes(chunks)
+
+
+def _strip_image_metadata(data: bytes, ext: str) -> bytes:
+    """Tước metadata (EXIF/GPS, XMP, IPTC, chú thích) trước khi ghi ảnh ra đĩa.
+
+    JPEG giữ lại đúng thẻ Orientation ``1..8`` để ảnh chụp dọc không bị xoay sai. GIF
+    (không có khối EXIF) và dữ liệu không phân tích được thì giữ nguyên. Kích thước chỉ
+    giảm hoặc bằng ban đầu nên không phá trần :data:`IMAGE_MAX_BYTES`.
+    """
+    try:
+        if ext == ".jpg":
+            return _strip_jpeg_metadata(data)
+        if ext == ".png":
+            return _strip_png_metadata(data)
+        if ext == ".webp":
+            return _strip_webp_metadata(data)
+    except Exception:  # phòng thủ: dọn metadata không được chặn upload
+        return data
+    return data
+
+
 def _upload_root() -> Path:
     """Thư mục gốc lưu ảnh: ``UPLOAD_DIR`` hoặc ``<repo>/instance/uploads`` (ngoài static)."""
     raw = os.getenv("UPLOAD_DIR") or str(Path(app.root_path) / "instance" / "uploads")
@@ -1403,10 +1590,11 @@ def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
 def _api_send_image(
     user_id: int, peer_id: int, upload: Any, reply_to: Any = None
 ) -> ApiResult:
-    """Nhận một ảnh (multipart): kiểm magic bytes -> ghi file -> ghi DB -> phát realtime.
+    """Nhận một ảnh (multipart): kiểm magic bytes -> tước metadata -> ghi file -> ghi DB -> phát realtime.
 
-    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Nếu ghi file xong mà DB lỗi thì file vừa
-    ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
+    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Trước khi ghi, metadata (EXIF/GPS, XMP,
+    IPTC, chú thích) bị tước bỏ — xem :func:`_strip_image_metadata`. Nếu ghi file xong mà DB
+    lỗi thì file vừa ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
     """
     if _friend_or_none(user_id, peer_id) is None:
         return _forbidden_result()
@@ -1435,6 +1623,7 @@ def _api_send_image(
         )
 
     quota = _image_quota_bytes()
+    data = _strip_image_metadata(data, ext)
     if db.image_storage_bytes(user_id) + len(data) > quota:
         return _error_result(
             f"Bạn đã dùng hết dung lượng ảnh ({quota // (1024 * 1024)} MB). "
