@@ -356,6 +356,16 @@ def test_new_image_keeps_peer_at_bottom_without_layout_shift(
         )
         assert state["distance"] < 60, state  # vẫn ở cuối cuộc trò chuyện
         assert state["shift"] - before <= 0.02, (before, state)  # chừa chỗ nên không giật
+        # Bong bóng do JS (polling/socket) dựng cũng phải chừa đúng kích thước hiển thị như macro.
+        rendered = page_b.evaluate(
+            "() => { const img = [...document.querySelectorAll('#bubbles img.msg-image')].pop();"
+            " const r = img.getBoundingClientRect();"
+            " return {attrs: [img.getAttribute('width'), img.getAttribute('height')],"
+            "         box: [+r.width.toFixed(1), +r.height.toFixed(1)]}; }"
+        )
+        expected = webapp._fit_within(300, 2000)
+        assert rendered["attrs"] == [str(expected[0]), str(expected[1])], rendered
+        assert abs(rendered["box"][0] - expected[0]) <= 1 and abs(rendered["box"][1] - expected[1]) <= 1, rendered
     finally:
         ctx_a.close()
         ctx_b.close()
