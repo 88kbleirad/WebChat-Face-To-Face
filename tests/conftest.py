@@ -250,16 +250,19 @@ def db_accounts():
         "DB_BACKUP_USER": names["backup"],
         "DB_BACKUP_PASSWORD": passwords["backup"],
     }
-    proc = subprocess.run(
-        ["bash", str(CREATE_DB_USERS_SCRIPT)], env=env, capture_output=True, text=True
-    )
-    assert proc.returncode == 0, f"script tạo tài khoản lỗi:\n{proc.stdout}\n{proc.stderr}"
-    for secret in passwords.values():  # mật khẩu không được lộ ra output
-        assert secret not in proc.stdout + proc.stderr
-
     try:
+        proc = subprocess.run(
+            ["bash", str(CREATE_DB_USERS_SCRIPT)], env=env, capture_output=True, text=True
+        )
+        assert proc.returncode == 0, f"script tạo tài khoản lỗi:\n{proc.stdout}\n{proc.stderr}"
+        for secret in passwords.values():  # mật khẩu không được lộ ra output
+            assert secret not in proc.stdout + proc.stderr
+
         yield {"names": names, "passwords": passwords}
     finally:
+        # Chạy cả khi script lỗi hoặc assert ngay trên đây ném: ba tài khoản có thể đã được
+        # tạo nửa chừng, không dọn thì chúng nằm lại trong MySQL (DROP ... IF EXISTS vô hại
+        # nếu chưa tạo được tài khoản nào).
         with _admin_connection_scope() as conn, conn.cursor() as cursor:
             for name in names.values():
                 cursor.execute(f"DROP USER IF EXISTS '{name}'@'%'")
