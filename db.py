@@ -9,6 +9,7 @@ Chịu trách nhiệm kết nối MySQL và ghi/đọc dữ liệu của ứng d
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import os
 import re
@@ -28,6 +29,8 @@ from mysql.connector.errors import PoolError
 
 load_dotenv()
 
+LOGGER = logging.getLogger("webchat.db")
+
 # Tên biến môi trường tương ứng với từng tham số kết nối
 ENV_KEYS: dict[str, str] = {
     "host": "DB_HOST",
@@ -37,11 +40,15 @@ ENV_KEYS: dict[str, str] = {
     "database": "DB_NAME",
 }
 
-# Cấu hình mặc định; có thể ghi đè qua file .env
+# Cấu hình mặc định; có thể ghi đè qua file .env.
+#
+# Tài khoản mặc định là tài khoản **ít quyền** của app (`scripts/create_db_users.sh`, xem
+# docs/database-admin.md) — cố ý KHÔNG lấy ``root`` làm mặc định, và mọi biến thiếu đều bị
+# ghi cảnh báo ở `_db_config` chứ không im lặng.
 DB_CONFIG_DEFAULTS: dict[str, Any] = {
     "host": "localhost",
     "port": 3306,
-    "user": "root",
+    "user": "webchat_app",
     "password": "",
     "database": "webchat_db",
 }
@@ -124,6 +131,10 @@ POOL_WAIT_SECONDS = 0.02
 _pools: dict[tuple[Any, ...], pooling.MySQLConnectionPool] = {}
 _pools_lock = threading.Lock()
 
+# Cảnh báo "thiếu biến môi trường" chỉ ghi một lần cho mỗi tiến trình (không làm ngập log
+# khi mỗi request đều gọi _db_config()).
+_defaults_warned = False
+
 
 def _pool_key(config: dict[str, Any]) -> tuple[Any, ...]:
     """Khoá nhận diện pool: đổi bất kỳ tham số kết nối nào là đổi pool."""
@@ -152,12 +163,31 @@ def _get_pool(config: dict[str, Any]) -> pooling.MySQLConnectionPool:
 
 
 def _db_config() -> dict[str, Any]:
-    """Đọc cấu hình từ biến môi trường/.env, gộp với giá trị mặc định."""
+    """Đọc cấu hình từ biến môi trường/.env, gộp với giá trị mặc định.
+
+    Biến nào không được đặt thì lấy giá trị mặc định **và ghi cảnh báo một lần** (kèm tên
+    biến) — không kết nối im lặng bằng cấu hình mặc định.
+    """
+    global _defaults_warned
     config = DB_CONFIG_DEFAULTS.copy()
+    missing: list[str] = []
     for key, env_name in ENV_KEYS.items():
         env_value = os.getenv(env_name)
-        if env_value is not None:
+        if env_value is None:
+            missing.append(env_name)
+        else:
             config[key] = env_value
+
+    if missing and not _defaults_warned:
+        _defaults_warned = True
+        LOGGER.warning(
+            "Thiếu biến môi trường MySQL: %s — đang dùng mặc định (host '%s', user '%s', "
+            "database '%s'). Sao chép .env.example thành .env rồi sửa theo máy của bạn.",
+            ", ".join(missing),
+            config["host"],
+            config["user"],
+            config["database"],
+        )
 
     try:
         config["port"] = int(config["port"])

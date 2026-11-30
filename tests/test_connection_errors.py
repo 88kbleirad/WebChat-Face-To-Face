@@ -4,6 +4,8 @@ Lưu ý: nếu máy chủ MySQL đang chạy với ``--skip-grant-tables`` (môi
 tạm) thì mọi mật khẩu đều được chấp nhận — test kiểm tra sai mật khẩu sẽ tự bỏ qua.
 """
 
+import logging
+
 from conftest import TEST_DB, server_skips_grants
 
 import pytest
@@ -72,3 +74,46 @@ def test_environment_defaults_point_to_local_webchat_database(monkeypatch):
     assert config["port"] == 3306
     assert config["database"] == "webchat_db"
     assert config["database"] != TEST_DB  # tên DB test luôn khác DB thật
+
+
+def test_default_user_is_the_low_privilege_app_account(monkeypatch):
+    """Thiếu hết ``DB_*``: mặc định là tài khoản ít quyền ``webchat_app``, không phải ``root``."""
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        monkeypatch.delenv(key, raising=False)
+    config = db._db_config()
+    assert config["user"] == "webchat_app"
+    assert config["user"] != "root"
+
+
+def test_missing_environment_warns_which_keys_fell_back(monkeypatch, caplog):
+    """Thiếu biến môi trường: ghi cảnh báo nêu **tên từng biến** và tài khoản đang dùng."""
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(db, "_defaults_warned", False)
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        db._db_config()
+    joined = "\n".join(record.getMessage() for record in caplog.records)
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        assert key in joined
+    assert "webchat_app" in joined
+    assert "root" not in joined  # không gợi ý chạy bằng root
+
+
+def test_complete_environment_logs_no_warning(monkeypatch, caplog):
+    """Đủ 5 biến: không cảnh báo, và cấu hình dùng đúng giá trị trong môi trường."""
+    monkeypatch.setenv("DB_HOST", "127.0.0.1")
+    monkeypatch.setenv("DB_PORT", "3307")
+    monkeypatch.setenv("DB_USER", "webchat_app")
+    monkeypatch.setenv("DB_PASSWORD", "mat-khau-that")
+    monkeypatch.setenv("DB_NAME", "webchat_db")
+    monkeypatch.setattr(db, "_defaults_warned", False)
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        config = db._db_config()
+    assert config == {
+        "host": "127.0.0.1",
+        "port": 3307,
+        "user": "webchat_app",
+        "password": "mat-khau-that",
+        "database": "webchat_db",
+    }
+    assert caplog.records == []
