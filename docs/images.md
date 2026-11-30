@@ -44,6 +44,10 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   min(100%, 400px)`, `max-height: 300px`, `height: auto`, `object-fit: contain` (tỉ lệ lấy từ cặp
   thuộc tính). Ảnh cũ chưa có kích thước (`NULL`) hiển thị đúng tỉ lệ bằng CSS và **có thể giật một
   lần**; điền bằng `python scripts/backfill_image_dims.py` (idempotent, `--dry-run`, không sửa tệp).
+  Chừa chỗ dựa vào **cặp thuộc tính `width`/`height`** ở cả hai đường render (macro = lần vẽ đầu,
+  JS = sau khi hydrate): đo `layout-shift` = **0** (3 lần, ảnh 300×2000 / 2000×300 / 4000×3000);
+  gỡ cặp thuộc tính thì CLS nhảy lên **0,04–0,23**. Thêm `aspect-ratio` inline **không** đổi bbox
+  (đo được delta = 0) nên không dùng.
 - **Xem lớn (lightbox)**: bấm ảnh → lớp phủ tối đa **90vw/90vh**, `object-fit: contain`, đóng bằng
   **Esc** / bấm nền / nút đóng, focus **trả về ảnh**, có link **Mở ảnh gốc** (`target="_blank"`,
   `rel="noopener noreferrer"`). Toàn bộ trong `static/app.js` (delegation + `createElement`/
