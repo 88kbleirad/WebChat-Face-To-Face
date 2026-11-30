@@ -5,8 +5,11 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
 - **Nhận**: `POST /api/messages/<peer_id>/image` (multipart, trường `image`, CSRF gửi bằng header
   `X-CSRF-Token`). Chỉ nhận **PNG / JPEG / GIF / WEBP**, kiểm bằng **magic bytes** của nội dung —
   tên file và đuôi do client gửi bị bỏ qua; SVG/HTML/PHP đổi đuôi `.png` đều bị từ chối (400).
-- **Giới hạn**: mỗi ảnh ≤ **5 MiB** (chỉ route này được nới trần; mọi route khác vẫn 256 KB), và
-  **30 ảnh / 5 phút / người dùng**. Vượt trần request ⇒ 413; quá hạn mức ⇒ 429 kèm `Retry-After`.
+- **Giới hạn**: mỗi ảnh ≤ **5 MiB** (chỉ route này được nới trần; mọi route khác vẫn 256 KB),
+  **30 ảnh / 5 phút / người dùng**, và **tổng dung lượng ảnh của mỗi người ≤ 100 MB**
+  (`IMAGE_QUOTA_MB`; chỉ tính ảnh còn trong CSDL — thu hồi tin trả lại dung lượng).
+  Vượt trần request **hoặc** vượt hạn mức dung lượng ⇒ **413** (hai thông báo khác nhau);
+  quá hạn mức *tần suất* ⇒ 429 kèm `Retry-After`.
 - **Lưu**: `UPLOAD_DIR` (mặc định `instance/uploads/`), tên file do server sinh
   `<YYYY>/<MM>/<32 hex>.<ext>`, **không** nằm dưới `static/` nên không có URL tĩnh nào chạm tới.
   Thư mục phải **ghi được** bởi tiến trình chạy app và nên sao lưu cùng DB. Ghi file xong mà giao

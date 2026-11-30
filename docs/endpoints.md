@@ -17,7 +17,7 @@ Toàn bộ route của app (`app.py`). Mọi route `/api/*` trả JSON; route tr
 | GET | `/chat/<peer_id>` | Cửa sổ chat (`?q=` tìm kiếm, `?before=<id>` tin cũ hơn) |
 | GET | `/api/messages/<peer_id>` | Poll: tin mới, 20 tin gần nhất (trạng thái đã sửa/thu hồi), đang nhập, đang hoạt động, mốc đã đọc của bạn kia |
 | POST | `/api/messages/<peer_id>` | Gửi tin (`body`, `reply_to` tuỳ chọn) |
-| POST | `/api/messages/<peer_id>/image` | Gửi một ảnh (multipart, trường `image`, CSRF bằng header `X-CSRF-Token`); trần **5 MiB** chỉ cho route này — xem [images.md](images.md) |
+| POST | `/api/messages/<peer_id>/image` | Gửi một ảnh (multipart, trường `image`, CSRF bằng header `X-CSRF-Token`); trần **5 MiB** chỉ cho route này và **hạn mức tổng 100 MB/người** (`IMAGE_QUOTA_MB`) — xem [images.md](images.md) |
 | GET | `/media/<attachment_id>` | Ảnh đính kèm: chỉ hai người trong hội thoại **và** còn là bạn bè, tin đã thu hồi ⇒ `404` — xem [images.md](images.md) |
 | PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Sửa / thu hồi tin của mình |
 | PUT/DELETE | `/api/messages/<peer_id>/<message_id>/reaction` | Thả/đổi (`{"emoji": "👍"}`) hoặc bỏ cảm xúc của bạn cho một tin; trả về JSON tin nhắn kèm `reactions` |
@@ -46,7 +46,8 @@ mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), n
 `/dashboard` khi email không nằm trong `ADMIN_EMAILS`, `404` sửa tin không phải của mình (cả thả cảm
 xúc/ghim tin ngoài cuộc trò chuyện) và mọi trường hợp không có quyền xem ảnh,
 `413` thân request vượt trần — **256 KB cho mọi route, riêng `POST /api/messages/<peer_id>/image`
-được nới lên 5 MiB**, `429` vượt giới hạn tần suất
+được nới lên 5 MiB** — hoặc người dùng đã hết **hạn mức tổng dung lượng ảnh** (`IMAGE_QUOTA_MB`,
+mặc định 100 MB), `429` vượt giới hạn tần suất
 (kèm header `Retry-After`; JSON cho `/api/*`), `503` không kết nối được MySQL (trang HTML hoặc JSON
 cho `/api/*`).
 
