@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS messages (
 -- Thu hồi tin thì dòng này bị xoá (FK CASCADE) và file trên đĩa bị xoá trong app.
 -- width/height = kích thước điểm ảnh của tệp đang phục vụ (đã áp EXIF Orientation), để giao
 -- diện chừa đúng chỗ trước khi ảnh tải xong. NULL = chưa đo (giao diện giữ tỉ lệ bằng CSS).
+-- sha256 = SHA-256 của chính byte tệp đang lưu, NULL = ảnh cũ chưa có digest.
 CREATE TABLE IF NOT EXISTS message_attachments (
   message_id   INT PRIMARY KEY,
   storage_name VARCHAR(120) NOT NULL,
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   byte_size    INT NOT NULL,
   width        INT UNSIGNED NULL,
   height       INT UNSIGNED NULL,
+  sha256       CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_message_attachments_message
     FOREIGN KEY (message_id) REFERENCES messages (id) ON DELETE CASCADE

@@ -25,6 +25,7 @@ Chạy: ``python app.py`` rồi mở http://127.0.0.1:5000
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import logging
 import os
@@ -1736,6 +1737,7 @@ def _api_send_image(
             reply_to_id,
             width=width,
             height=height,
+            sha256=hashlib.sha256(data).hexdigest(),
         )
     except BaseException:
         _remove_stored_image(storage_name)  # DB lỗi -> không để file mồ côi

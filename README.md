@@ -32,7 +32,7 @@ Bảng chi tiết từng nhóm: [docs/features.md](docs/features.md).
 ```bash
 pip install -r requirements.txt
 # DB mới: import schema.sql (tạo webchat_db) — phpMyAdmin → Import, hoặc: mysql -u root < schema.sql
-# DB đã tạo bằng schema.sql đời trước: chạy lần lượt migrations 001 → 004 (idempotent) thay vì xoá
+# DB đã tạo bằng schema.sql đời trước: chạy lần lượt migrations 001 → 006 (idempotent) thay vì xoá
 for f in migrations/00*.sql; do mysql -u root webchat_db < "$f"; done
 cp .env.example .env        # Windows: copy .env.example .env
 python app.py               # http://127.0.0.1:5000
@@ -42,7 +42,8 @@ python app.py               # http://127.0.0.1:5000
 Muốn mở `/dashboard`, thêm email vào `ADMIN_EMAILS` (`users.role = 'admin'` **không** còn mở dashboard).
 
 Nâng cấp từ bản cũ: sau migration 003 mọi phiên đăng nhập cũ bị đăng xuất đúng một lần (hãy đăng
-nhập lại); chi tiết từng migration ở [docs/database.md](docs/database.md).
+nhập lại); chi tiết từng migration ở [docs/database.md](docs/database.md). Migration 006 thêm digest
+SHA-256 cho ảnh mới; ảnh cũ cần backfill, xem [hướng dẫn backup/restore](docs/database-admin.md).
 
 ## Cấu hình
 

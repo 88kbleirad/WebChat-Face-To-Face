@@ -89,6 +89,8 @@ jobs:
             sudo apt-get install -y mysql-client-core-8.0 || sudo apt-get install -y mysql-client
           fi
           mysqldump --version
+          command -v sha256sum
+          sha256sum --version
 
       - name: Chạy pytest
         run: DB_NAME=webchat_db_test pytest -q

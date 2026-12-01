@@ -38,6 +38,7 @@ TABLES = (
 )
 IMAGE_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 IMAGE_NAME = "2026/11/abc123abc123abc123abc123abc123ab.png"
+SECOND_IMAGE_NAME = "2026/11/zzz123abc123abc123abc123abc123ab.png"
 DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
@@ -128,7 +129,12 @@ def sample(tmp_path):
     target.parent.mkdir(parents=True)
     target.write_bytes(IMAGE_BYTES)
     db.send_image_message(an["id"], binh["id"], IMAGE_NAME, "image/png", len(IMAGE_BYTES))
-    return {"uploads": uploads, "message_id": message_id}
+    return {
+        "uploads": uploads,
+        "message_id": message_id,
+        "sender_id": an["id"],
+        "recipient_id": binh["id"],
+    }
 
 
 def test_backup_creates_non_empty_dump_and_uploads_tar(tmp_path, sample):
@@ -153,6 +159,60 @@ def test_backup_creates_non_empty_dump_and_uploads_tar(tmp_path, sample):
     assert IMAGE_NAME in listing, listing
     assert dumps[0].stat().st_size + tars[0].stat().st_size > 0
 
+
+def test_backup_strictly_rejects_missing_upload(tmp_path, sample):
+    """Chế độ nghiêm ngặt không giữ lại bản sao khi database thiếu tệp ảnh."""
+    _requires_client()
+    sample["uploads"].joinpath(IMAGE_NAME).unlink()
+    env = _env(tmp_path, BACKUP_STRICT_ATTACHMENTS="1")
+    proc = _run(BACKUP, env)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert not list((tmp_path / "backups").glob("*.sql.gz"))
+    assert not list((tmp_path / "backups").glob("uploads-*.tar.gz"))
+
+def test_backup_strictly_checks_every_attachment(tmp_path, sample):
+    """Danh sách đối chiếu phải bao gồm cả attachment sau dòng đầu tiên."""
+    _requires_client()
+    db.send_image_message(
+        sample["sender_id"], sample["recipient_id"],
+        SECOND_IMAGE_NAME, "image/png", len(IMAGE_BYTES),
+    )
+    env = _env(tmp_path, BACKUP_STRICT_ATTACHMENTS="1")
+    proc = _run(BACKUP, env)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "thiếu trong tarball: 1" in proc.stdout
+    assert not list((tmp_path / "backups").glob("*.sql.gz"))
+    assert not list((tmp_path / "backups").glob("uploads-*.tar.gz"))
+
+def test_backup_strictly_rejects_missing_upload_directory(tmp_path, sample):
+    """Chế độ nghiêm ngặt không giữ dump khi thư mục ảnh chưa tồn tại."""
+    _requires_client()
+    shutil.rmtree(sample["uploads"])
+    env = _env(tmp_path, BACKUP_STRICT_ATTACHMENTS="1")
+    proc = _run(BACKUP, env)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert not list((tmp_path / "backups").glob("*.sql.gz"))
+
+def test_backup_warning_mode_keeps_incomplete_pair(tmp_path, sample):
+    """Chế độ tương thích cảnh báo mismatch nhưng vẫn ghi cặp backup."""
+    _requires_client()
+    sample["uploads"].joinpath(IMAGE_NAME).unlink()
+    env = _env(tmp_path, BACKUP_STRICT_ATTACHMENTS="0")
+    proc = _run(BACKUP, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "CẢNH BÁO" in proc.stderr
+    assert len(list((tmp_path / "backups").glob("*.sql.gz"))) == 1
+    assert len(list((tmp_path / "backups").glob("uploads-*.tar.gz"))) == 1
+
+
+def test_backup_rejects_invalid_strict_mode_value(tmp_path, sample):
+    """Giá trị chế độ strict không hợp lệ bị từ chối trước khi tạo backup."""
+    _requires_client()
+    env = _env(tmp_path, BACKUP_STRICT_ATTACHMENTS="yes")
+    proc = _run(BACKUP, env)
+    assert proc.returncode == 2
+    assert "BACKUP_STRICT_ATTACHMENTS phải là 0 hoặc 1" in proc.stderr
+    assert not list((tmp_path / "backups").glob("*.sql.gz"))
 
 def test_restore_into_new_db_matches_counts_and_checksums(tmp_path, sample):
     """Khôi phục ra DB mới: từng bảng khớp số dòng + checksum, và ảnh về đúng chỗ."""
@@ -192,6 +252,148 @@ def test_restore_into_new_db_matches_counts_and_checksums(tmp_path, sample):
         assert "khớp" in verified.stdout
     finally:
         _drop_database(dst)
+
+
+def test_restore_verify_rejects_missing_restored_attachment(tmp_path, sample):
+    """``--verify-against`` phải phát hiện hàng ảnh không còn tệp khôi phục."""
+    _requires_client()
+    dst = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    restored_uploads = tmp_path / "restored_uploads"
+    env = _env(tmp_path)
+    restore_env = _env(tmp_path, UPLOAD_DIR=str(restored_uploads))
+    try:
+        assert _run(BACKUP, env).returncode == 0
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
+        tarball = next((tmp_path / "backups").glob("uploads-*.tar.gz"))
+        restored = _run(
+            RESTORE, restore_env,
+            "--from", str(dump), "--into", dst, "--uploads", str(tarball),
+        )
+        assert restored.returncode == 0, restored.stdout + restored.stderr
+
+        (restored_uploads / IMAGE_NAME).unlink()
+        verified = _run(
+            RESTORE, restore_env,
+            "--from", str(dump), "--into", dst,
+            "--yes", "--verify-against", TEST_DB,
+        )
+        assert verified.returncode != 0, verified.stdout + verified.stderr
+        assert "tệp ảnh" in (verified.stdout + verified.stderr)
+    finally:
+        _drop_database(dst)
+
+def test_restore_verify_rejects_wrong_sized_attachment(tmp_path, sample):
+    """Verify phải phát hiện tệp phục hồi lệch kích thước so với metadata DB."""
+    _requires_client()
+    dst = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    restored_uploads = tmp_path / "restored_uploads"
+    env = _env(tmp_path)
+    restore_env = _env(tmp_path, UPLOAD_DIR=str(restored_uploads))
+    try:
+        assert _run(BACKUP, env).returncode == 0
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
+        tarball = next((tmp_path / "backups").glob("uploads-*.tar.gz"))
+        restored = _run(
+            RESTORE, restore_env,
+            "--from", str(dump), "--into", dst, "--uploads", str(tarball),
+        )
+        assert restored.returncode == 0, restored.stdout + restored.stderr
+
+        (restored_uploads / IMAGE_NAME).write_bytes(IMAGE_BYTES + b"corrupt")
+        verified = _run(
+            RESTORE, restore_env,
+            "--from", str(dump), "--into", dst,
+            "--yes", "--verify-against", TEST_DB,
+        )
+        assert verified.returncode != 0, verified.stdout + verified.stderr
+        assert "tệp ảnh sai kích thước" in (verified.stdout + verified.stderr)
+    finally:
+        _drop_database(dst)
+
+def test_restore_verify_rejects_same_size_corruption(tmp_path, sample):
+    """Đổi một byte và giữ nguyên độ dài vẫn phải làm SHA-256 thất bại."""
+    _requires_client()
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            f"UPDATE `{TEST_DB}`.message_attachments SET sha256 = %s",
+            (hashlib.sha256(IMAGE_BYTES).hexdigest(),),
+        )
+    dst = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    restored_uploads = tmp_path / "restored_uploads"
+    env = _env(tmp_path)
+    restore_env = _env(tmp_path, UPLOAD_DIR=str(restored_uploads))
+    try:
+        backup = _run(BACKUP, env)
+        assert backup.returncode == 0, backup.stdout + backup.stderr
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
+        tarball = next((tmp_path / "backups").glob("uploads-*.tar.gz"))
+        restored = _run(RESTORE, restore_env, "--from", str(dump), "--into", dst,
+                        "--uploads", str(tarball))
+        assert restored.returncode == 0, restored.stdout + restored.stderr
+        valid = _run(RESTORE, restore_env, "--from", str(dump), "--into", dst,
+                     "--yes", "--verify-against", TEST_DB)
+        assert valid.returncode == 0, valid.stdout + valid.stderr
+        assert "SHA-256: 1; chỉ kích thước: 0" in valid.stdout
+        changed = bytearray(IMAGE_BYTES)
+        changed[len(changed) // 2] ^= 1
+        target = restored_uploads / IMAGE_NAME
+        target.write_bytes(changed)
+        assert target.stat().st_size == len(IMAGE_BYTES)
+        verified = _run(RESTORE, restore_env, "--from", str(dump), "--into", dst,
+                        "--yes", "--verify-against", TEST_DB)
+        assert verified.returncode == 1, verified.stdout + verified.stderr
+        assert "SHA-256" in verified.stderr
+        assert "tệp ảnh sai kích thước" not in verified.stderr
+    finally:
+        _drop_database(dst)
+
+
+def test_restore_verify_warns_for_legacy_null_digest(tmp_path, sample):
+    """Ảnh cũ thiếu digest vẫn kiểm kích thước và cảnh báo giới hạn."""
+    _requires_client()
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(f"UPDATE `{TEST_DB}`.message_attachments SET sha256 = NULL")
+    env = _env(tmp_path)
+    dst = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    try:
+        backup = _run(BACKUP, env)
+        assert backup.returncode == 0, backup.stdout + backup.stderr
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
+        verified = _run(RESTORE, env, "--from", str(dump), "--into", dst,
+                        "--verify-against", TEST_DB)
+        assert verified.returncode == 0, verified.stdout + verified.stderr
+        assert "digest không có, chỉ kiểm kích thước" in verified.stderr
+        assert "chỉ kích thước: 1" in verified.stdout
+    finally:
+        _drop_database(dst)
+
+
+def test_restore_verify_warns_for_backup_before_digest_column(tmp_path, sample):
+    """Dump trước migration 006 chưa có cột digest vẫn fallback rõ ràng."""
+    _requires_client()
+    source = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    dst = f"webchat_db_restore_check_{secrets.token_hex(4)}"
+    env = _env(tmp_path)
+    try:
+        backup = _run(BACKUP, env)
+        assert backup.returncode == 0, backup.stdout + backup.stderr
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
+        copied = _run(RESTORE, env, "--from", str(dump), "--into", source)
+        assert copied.returncode == 0, copied.stdout + copied.stderr
+        with _admin_connection_scope() as conn, conn.cursor() as cursor:
+            cursor.execute(f"ALTER TABLE `{source}`.message_attachments DROP COLUMN sha256")
+        old_env = _env(tmp_path, DB_NAME=source, BACKUP_DIR=str(tmp_path / "old_backups"))
+        backup = _run(BACKUP, old_env)
+        assert backup.returncode == 0, backup.stdout + backup.stderr
+        old_dump = next((tmp_path / "old_backups").glob("*.sql.gz"))
+        verified = _run(RESTORE, old_env, "--from", str(old_dump), "--into", dst,
+                        "--verify-against", source)
+        assert verified.returncode == 0, verified.stdout + verified.stderr
+        assert "digest không có, chỉ kiểm kích thước" in verified.stderr
+        assert "chỉ kích thước: 1" in verified.stdout
+    finally:
+        _drop_database(dst)
+        _drop_database(source)
 
 
 def test_backup_account_can_run_the_real_backup(tmp_path, sample, db_accounts):

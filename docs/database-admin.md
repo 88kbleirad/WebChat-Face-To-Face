@@ -62,15 +62,17 @@ DB_BACKUP_USER=webchat_backup DB_BACKUP_PASSWORD=... scripts/backup.sh
 ```
 
 Mặc định: `BACKUP_DIR=<repo>/backups`, `UPLOAD_DIR=<repo>/instance/uploads`, giữ `BACKUP_KEEP=7`
-bản, từ chối chạy khi ổ đĩa còn dưới `BACKUP_MIN_FREE_MB=300`.
+bản, từ chối chạy khi ổ đĩa còn dưới `BACKUP_MIN_FREE_MB=300`, và fail nếu có hàng ảnh thiếu tệp.
 
 Script làm theo thứ tự:
 
 1. `mysqldump --single-transaction --routines --triggers --no-tablespaces` → `gzip -9`,
    tên `webchat_db-YYYYmmdd-HHMMSS.sql.gz` (ghi ra `.part` rồi mới đổi tên; kiểm `gzip -t`).
-2. `tar czf uploads-<cùng mốc giờ>.tar.gz` cho thư mục ảnh (nếu chưa có thư mục thì chỉ sao lưu DB).
+2. `tar czf uploads-<cùng mốc giờ>.tar.gz` cho thư mục ảnh. Nếu thiếu thư mục nhưng DB còn
+   attachment, chế độ strict từ chối và xoá dump dở dang; DB không có ảnh vẫn sao lưu riêng được.
 3. Đối chiếu `message_attachments.storage_name` với danh sách tệp trong tarball; in
-   `database có N hàng, thiếu trong tarball: M` và cảnh báo nếu `M > 0`.
+   `database có N hàng, thiếu trong tarball: M`. Mặc định `BACKUP_STRICT_ATTACHMENTS=1`: nếu
+   `M > 0`, script xoá cả dump và tarball dở dang rồi trả lỗi; đặt `=0` chỉ để giữ chế độ cảnh báo.
 4. Xoá bản cũ hơn `BACKUP_KEEP` (kèm tarball ảnh cùng mốc), in dung lượng và số giây.
 
 Ví dụ cron (2 giờ sáng hằng ngày, log riêng):
@@ -91,8 +93,8 @@ DB_MIGRATION_PASSWORD=... scripts/restore.sh \
   --uploads backups/uploads-20261130-020000.tar.gz \
   --verify-against webchat_db
 
-# 2) Chỉ khi bước 1 in "khớp N/N bảng" mới đổi hướng app sang DB kiểm tra,
-#    hoặc khôi phục đè DB thật bằng cả hai cờ:
+# 2) Chỉ khi exit 0, các bảng khớp và số tệp "chỉ kích thước" bằng 0 mới có kiểm chứng nội dung
+#    cho toàn bộ ảnh. Khôi phục đè DB thật cần cả hai cờ:
 DB_MIGRATION_PASSWORD=... scripts/restore.sh --from ... --into webchat_db --yes --yes-production
 ```
 
@@ -105,8 +107,41 @@ Chốt an toàn:
 - Khôi phục vào tên DB **mới** cần tài khoản có quyền tạo DB đó: dùng admin, hoặc cấp trước
   `GRANT ALL ON webchat_db_restore_check.* TO webchat_migration`.
 
-Kiểm chứng (`--verify-against <DB gốc>`) so **số dòng** và **sha256 của toàn bộ dòng sắp theo
-khoá chính** cho từng bảng; in `khớp: <bảng>` / `LỆCH: <bảng>` và exit 1 nếu có bảng lệch.
+Kiểm chứng (`--verify-against <DB gốc>`) so **sha256 của toàn bộ dòng sắp theo khoá chính**
+cho từng bảng, đồng thời kiểm mọi ảnh trong DB đích có tệp trong `UPLOAD_DIR` và đúng `byte_size`.
+Nếu có `sha256`, script so **SHA-256 toàn bộ nội dung tệp**, phát hiện cả hỏng cùng kích thước.
+Trả exit 1 khi bảng, kích thước hoặc digest lệch. Máy chạy restore cần lệnh `sha256sum` trên PATH
+(script kiểm tra trước khi ghi DB); upload/backfill dùng `hashlib` của Python, không thêm thư viện.
+
+Ảnh cũ có digest `NULL`, hoặc dump trước migration 006 chưa có cột `sha256`, vẫn kiểm kích thước
+và in **"digest không có, chỉ kiểm kích thước"**. Báo cáo tổng tách `SHA-256: N; chỉ kích thước: M`:
+exit 0 với `M > 0` **không chứng minh nội dung** của những ảnh đó. So hàng DB cần hai DB cùng
+phiên bản schema; muốn so dump cũ với DB đã nâng cấp, chạy migration tương ứng trên bản phục hồi
+trước khi tạo bản dump để kiểm lại. `--verify-against` vẫn chạy sau bước khôi phục, không phải
+kiểm tra độc lập chỉ đọc.
+
+### Nâng cấp và backfill digest
+
+Migration `006_message_attachment_sha256.sql` thêm `sha256 CHAR(64) CHARACTER SET ascii
+COLLATE ascii_bin NULL` sau `height`, cùng bảng metadata ảnh. Chọn SHA-256 hex để dễ đối chiếu
+bằng `sha256sum`, không cần manifest rời. App tính trên bytes **sau tước metadata**, ghi cùng
+transaction attachment. Backup giữ nguyên digest đã ghi, không băm lại để tránh hợp thức hoá
+tệp đã hỏng trước lúc sao lưu.
+
+Chạy migration trước khi triển khai app mới. Ảnh cũ giữ `NULL` tới khi người vận hành backfill:
+
+```bash
+mysql -u webchat_migration webchat_db < migrations/006_message_attachment_sha256.sql
+python scripts/backfill_image_digests.py --dry-run
+python scripts/backfill_image_digests.py
+```
+
+Script dùng cấu hình DB/`UPLOAD_DIR` của app, cần SELECT/UPDATE. Chỉ điền `NULL`, chạy lại không
+đổi digest đã có, đọc tệp theo luồng và phân trang DB. Tệp thiếu, sai kích thước hoặc trỏ ra ngoài
+thư mục upload được đếm riêng và giữ `NULL`; script không sửa tệp. Backfill chỉ chứng thực **bytes
+đang có khi chạy**: không phát hiện được ảnh đã hỏng cùng kích thước từ trước đó. Kiểm tra nguồn
+ảnh tin cậy trước khi backfill và tạo backup mới sau khi hoàn tất; dump cũ không tự có digest.
+Không chạy backfill trên thư mục đang bị chỉnh sửa hoặc khôi phục.
 
 ## 4. Ảnh và database
 
@@ -121,9 +156,9 @@ một hàng `message_attachments` (`docs/database.md`). Vì vậy:
 ## 5. Khi mất DB / mất ảnh
 
 1. Dừng app (không nhận ghi mới).
-2. `scripts/restore.sh --from <bản mới nhất> --into webchat_db_restore_check --verify-against …`
-   nếu còn DB gốc để đối chiếu; nếu không còn DB gốc, bỏ `--verify-against` nhưng phải xem log
-   `Số dòng từng bảng` và mở thử vài trang.
+2. `scripts/restore.sh --from <bản mới nhất> --into webchat_db_restore_check --uploads <tar ảnh>
+   --verify-against …` nếu còn DB gốc để đối chiếu; kiểm tra cả hàng DB lẫn tệp ảnh. Nếu không
+   còn DB gốc, bỏ `--verify-against` nhưng phải xem log `Số dòng từng bảng` và mở thử vài trang.
 3. Khôi phục đè DB thật bằng `--yes --yes-production`, kèm `--uploads` nếu thư mục ảnh cũng mất.
 4. Mở app, đăng nhập một tài khoản, mở một hội thoại có ảnh và một hội thoại chỉ chữ.
 5. Mất riêng ảnh: giải nén tarball vào `UPLOAD_DIR` (script làm việc này với `--uploads`); hàng
@@ -150,7 +185,10 @@ DB_NAME=webchat_db_test MYSQL_DOCKER=<container> pytest tests/test_db_users.py t
 - `tests/test_db_users.py`: gọi chính `scripts/create_db_users.sh` để tạo ba tài khoản tên ngẫu
   nhiên, chạy các luồng chính (đăng ký, kết bạn, chat, ghim, cảm xúc, ảnh, chặn) bằng tài khoản
   app, và chứng minh tài khoản đó không DROP/ALTER/CREATE/TRUNCATE/GRANT được.
-- `tests/test_backup_restore.py`: chạy `backup.sh` thật (cả bằng tài khoản backup), khôi phục ra
-  DB khác và so số dòng + checksum, và chứng minh `restore.sh` từ chối khi thiếu xác nhận.
+- `tests/test_backup_restore.py`: backup/restore thật, kiểm thiếu ảnh, lệch kích thước, đổi nội
+  dung cùng kích thước, cảnh báo fallback cũ và các chốt xác nhận/production.
+- `tests/test_image_digest_migration.py`: migration 006 giữ dữ liệu, chạy lại an toàn.
+- `tests/test_image_digest_backfill.py`: dry-run, idempotent, thiếu tệp, tệp lệch kích thước,
+  không ghi đè digest đã có và không đọc ra ngoài thư mục upload.
 - Skip (kèm lý do trong log) khi: admin không tạo được user, hoặc không có `mysqldump`/`mysql`
   trên PATH lẫn `MYSQL_DOCKER`. CI cài client trước khi chạy pytest nên hai file này chạy thật.
