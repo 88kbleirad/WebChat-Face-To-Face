@@ -446,6 +446,7 @@ def test_message_attachments_columns_types():
         "byte_size",
         "width",
         "height",
+        "sha256",
         "created_at",
     }
     assert cols["message_id"]["key"] == "PRI"
@@ -459,3 +460,6 @@ def test_message_attachments_columns_types():
     # MySQL trả None cho "không có DEFAULT"; MariaDB trả chuỗi 'NULL'.
     assert cols["width"]["default"] in (None, "NULL")
     assert cols["height"]["default"] in (None, "NULL")
+    assert cols["sha256"]["type"] == "char(64)"
+    assert cols["sha256"]["nullable"] == "YES"
+    assert cols["sha256"]["default"] in (None, "NULL")

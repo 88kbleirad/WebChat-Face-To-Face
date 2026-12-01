@@ -1212,6 +1212,7 @@ def send_image_message(
     reply_to_id: int | None = None,
     width: int | None = None,
     height: int | None = None,
+    sha256: str | None = None,
 ) -> int:
     """Ghi một tin **chỉ có ảnh** (``body = ''``) + dòng ``message_attachments``.
 
@@ -1221,6 +1222,7 @@ def send_image_message(
 
     ``width``/``height`` là kích thước ảnh **sau khi xoay** theo EXIF (``None`` khi tệp không
     đọc được header) — giao diện dùng để chừa chỗ trước khi ảnh tải xong.
+    ``sha256`` là digest hex của bytes đã lưu, ``None`` cho dữ liệu cũ chưa backfill.
 
     Returns:
         Id tin nhắn vừa tạo.
@@ -1236,6 +1238,10 @@ def send_image_message(
     storage_name = _check_str(storage_name, "storage_name", 120)
     mime = _check_str(mime, "mime", 32)
     byte_size = _check_positive_int(byte_size, "byte_size")
+    if sha256 is not None and (
+        not isinstance(sha256, str) or re.fullmatch(r"[0-9a-f]{64}", sha256) is None
+    ):
+        raise ValueError("sha256 phải là 64 ký tự hex viết thường.")
     width = _check_optional_dimension(width, "width")
     height = _check_optional_dimension(height, "height")
     if (width is None) != (height is None):
@@ -1265,9 +1271,9 @@ def send_image_message(
         message_id = int(cursor.lastrowid or 0)
         cursor.execute(
             "INSERT INTO message_attachments"
-            " (message_id, storage_name, mime, byte_size, width, height)"
-            " VALUES (%s, %s, %s, %s, %s, %s)",
-            (message_id, storage_name, mime, byte_size, width, height),
+            " (message_id, storage_name, mime, byte_size, width, height, sha256)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (message_id, storage_name, mime, byte_size, width, height, sha256),
         )
         conn.commit()
         return message_id

@@ -71,6 +71,16 @@ if [ "$INTO" = "$PRODUCTION_DB" ] && [ "$CONFIRM_PRODUCTION" != "1" ]; then
     echo "     Khuyến nghị: khôi phục vào DB kiểm tra trước, đối chiếu, rồi mới đổi tên/cấu hình." >&2
     exit 3
 fi
+if [ -n "$VERIFY" ]; then
+    if ! db_name_is_safe "$VERIFY"; then
+        echo "LỖI: --verify-against không hợp lệ: '$VERIFY'" >&2
+        exit 2
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "LỖI: cần sha256sum để kiểm chứng SHA-256." >&2
+        exit 2
+    fi
+fi
 
 exists="$(mq_scalar "$DB_RESTORE_USER" "$DB_RESTORE_PASSWORD" information_schema \
     "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$INTO'")"
@@ -132,10 +142,6 @@ done
 
 # Đối chiếu với database gốc: số dòng + sha256 của toàn bộ dòng sắp theo khoá chính.
 if [ -n "$VERIFY" ]; then
-    if ! db_name_is_safe "$VERIFY"; then
-        echo "LỖI: --verify-against không hợp lệ: '$VERIFY'" >&2
-        exit 2
-    fi
     fingerprint() {
         local database="$1" table="$2" key="$3" order=""
         local column
@@ -150,6 +156,9 @@ if [ -n "$VERIFY" ]; then
     }
     mismatch=0
     checked=0
+    attachment_checked=0
+    digest_checked=0
+    size_only=0
     for table in $(mq_mysql "$DB_RESTORE_USER" "$DB_RESTORE_PASSWORD" --batch --skip-column-names -D "$INTO" -e "
         SELECT table_name FROM information_schema.TABLES
         WHERE table_schema = '$INTO' AND table_type = 'BASE TABLE' ORDER BY table_name"); do
@@ -172,9 +181,70 @@ if [ -n "$VERIFY" ]; then
             mismatch=$((mismatch + 1))
         fi
     done
-    if [ "$mismatch" -gt 0 ]; then
-        echo "KẾT QUẢ: $mismatch/$checked bảng lệch so với '$VERIFY'." >&2
+
+    attachment_list="$(mktemp)"
+    trap 'rm -f "$attachment_list"' EXIT
+    digest_column="$(mq_scalar "$DB_RESTORE_USER" "$DB_RESTORE_PASSWORD" information_schema \
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '$INTO' AND TABLE_NAME = 'message_attachments' AND COLUMN_NAME = 'sha256'")"
+    digest_expr="'NULL'"
+    if [ "$digest_column" = "1" ]; then
+        digest_expr="COALESCE(sha256, 'NULL')"
+    fi
+    if ! mq_mysql "$DB_RESTORE_USER" "$DB_RESTORE_PASSWORD" --batch --skip-column-names \
+        -D "$INTO" -e "SELECT storage_name, byte_size, $digest_expr FROM message_attachments ORDER BY storage_name" \
+        >"$attachment_list"; then
+        echo "LỖI: không đọc được danh sách tệp ảnh trong database đích." >&2
         exit 1
     fi
-    echo "KẾT QUẢ: khớp $checked/$checked bảng với '$VERIFY' (số dòng + sha256)."
+    while IFS=$'\t' read -r storage_name byte_size expected_digest; do
+        attachment_checked=$((attachment_checked + 1))
+        if [ "$expected_digest" = "NULL" ]; then
+            size_only=$((size_only + 1))
+            echo "CẢNH BÁO: $storage_name: digest không có, chỉ kiểm kích thước; chưa xác minh nội dung." >&2
+        fi
+        attachment_path="$UPLOAD_DIR/$storage_name"
+        case "$storage_name" in
+            "" | /* | ../* | */../* | */..)
+                echo "  LỆCH: tệp ảnh '$storage_name' có đường dẫn không hợp lệ" >&2
+                mismatch=$((mismatch + 1))
+                continue
+                ;;
+        esac
+        if [ ! -f "$attachment_path" ]; then
+            echo "  LỆCH: tệp ảnh thiếu: $storage_name" >&2
+            mismatch=$((mismatch + 1))
+            continue
+        fi
+        actual_size="$(wc -c <"$attachment_path" | tr -d ' ')"
+        if [ "$actual_size" != "$byte_size" ]; then
+            echo "  LỆCH: tệp ảnh sai kích thước: $storage_name ($actual_size != $byte_size)" >&2
+            mismatch=$((mismatch + 1))
+            continue
+        fi
+        if [ "$expected_digest" != "NULL" ]; then
+            if [[ ! "$expected_digest" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "  LỆCH: SHA-256 không hợp lệ: $storage_name" >&2
+                mismatch=$((mismatch + 1))
+                continue
+            fi
+            actual_digest="$(sha256sum <"$attachment_path")"
+            actual_digest="${actual_digest%% *}"
+            digest_checked=$((digest_checked + 1))
+            if [ "$actual_digest" != "$expected_digest" ]; then
+                echo "  LỆCH: SHA-256 tệp ảnh: $storage_name ($actual_digest != $expected_digest)" >&2
+                mismatch=$((mismatch + 1))
+            fi
+        fi
+    done <"$attachment_list"
+    rm -f "$attachment_list"
+    trap - EXIT
+    if [ "$attachment_checked" -gt 0 ]; then
+        echo "KẾT QUẢ: đã kiểm tra $attachment_checked tệp ảnh trong '$UPLOAD_DIR' (SHA-256: $digest_checked; chỉ kích thước: $size_only)."
+    fi
+
+    if [ "$mismatch" -gt 0 ]; then
+        echo "KẾT QUẢ: có $mismatch sai lệch khi đối chiếu với '$VERIFY' ($checked bảng, $attachment_checked tệp ảnh)." >&2
+        exit 1
+    fi
+    echo "KẾT QUẢ: khớp $checked/$checked bảng với '$VERIFY'; đối chiếu $attachment_checked tệp ảnh (SHA-256: $digest_checked; chỉ kích thước: $size_only)."
 fi

@@ -16,6 +16,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | File | Canh gì |
 |---|---|
 | `test_app_config.py` | Cấu hình bảo mật: khoá phiên, chế độ debug, cookie, giới hạn thân request |
+| `test_backup_restore.py` | Backup/restore thật: strict attachment, kiểm mọi hàng, size mismatch, SHA-256 phát hiện đổi bytes cùng kích thước, ảnh legacy cảnh báo fallback, quyền backup và chốt production |
 | `test_chat_features.py` | Chat: đã đọc/chưa đọc, hộp thư, đang nhập, trả lời, sửa |
 | `test_chat_mobile_layout.py` | Bố cục màn hẹp bằng trình duyệt thật (tràn ngang, nút “Gửi”, bề rộng chip, **tap target** nút trong bong bóng tin ≥ 24 px); thanh soạn tin ở 320/375 px chạy trên **từng engine** (Chromium + Firefox — Firefox là engine lộ lỗi `<textarea>` không co được) |
 | `test_concurrency.py` | 10 thread gửi tin nhắn: không mất dữ liệu, không rò connection |
@@ -25,6 +26,8 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_friend_requests.py` | Bạn bè: gửi/chấp nhận/từ chối lời mời, danh sách, gợi ý |
 | `test_image_dims.py` | Bộ đọc kích thước từ header (PNG/JPEG/GIF/WEBP, `VP8X`/`VP8 `/`VP8L`, WebP động): từ chối header hỏng; EXIF `Orientation` 5..8 ⇒ đổi chỗ rộng/cao (khớp `PIL.ImageOps.exif_transpose`); `image_dims` chạy được khi chặn Pillow; `requirements.txt` không có Pillow |
 | `test_image_display.py` | Hiển thị kiểu Discord: `fit_within` (biên 1×5000/5000×1, không phóng to), kích thước lưu sau đổi chỗ theo EXIF, ảnh động giữ khung, trần 40 MP ⇒ 400 (header ~70 byte), JSON `url`/`display_*` khớp macro, ảnh cũ NULL không có width/height, migration 005, script backfill (idempotent, `--dry-run`) |
+| `test_image_digest_migration.py` | Migration 006 từ schema 004+005: chạy lại giữ dòng cũ/NULL/digest đã có, metadata cột trùng schema mới |
+| `test_image_digest_backfill.py` | SHA-256 backfill: dry-run, idempotent, không ghi đè, thiếu tệp/sai size/traversal/symlink escape |
 | `test_image_metadata.py` | Tước metadata khi lưu ảnh: JPEG EXIF/GPS + IPTC + COM (chỉ giữ `Orientation` 2..8, cả đầu to), PNG `eXIf`/`tEXt`, WEBP chunk `EXIF` + cờ `VP8X`, tệp hỏng giữ nguyên byte, `/media` trả bản đã tước |
 | `test_image_quota.py` | Hạn mức TỔNG dung lượng ảnh mỗi người (`IMAGE_QUOTA_MB`): vượt trần bị 413 và không ghi tệp, hạn mức theo từng người, thu hồi tin trả lại dung lượng |
 | `test_images.py` | Ảnh (server): magic bytes, đổi đuôi html/svg/php, quá trần, người lạ/bị chặn, CSRF, header `/media`, traversal, lỗi DB, sửa/trả lời/tìm kiếm/inbox, migration 004 |
@@ -56,3 +59,15 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_webapp.py` | Đầu-cuối qua Flask test_client: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu hộp thư → huỷ kết bạn → đổi mật khẩu; thân JSON không phải object ⇒ `400` (không `500`) ở gửi, sửa và cảm xúc |
 
 `test_db.py` (gốc repo) là script smoke chạy tay, không phải một phần của `pytest -q`.
+
+Upload SHA-256 được đối chiếu với lệnh `sha256sum` của tệp thực tế trong
+`test_image_display.py::test_upload_persists_sha256_of_stored_file`.
+Chạy kiểm tra digest và backup/restore (cần `mysql`, `mysqldump`, `sha256sum`; hoặc đặt
+`MYSQL_DOCKER=<container>` để chạy hai client MySQL trong container):
+
+```bash
+DB_NAME=webchat_db_test pytest tests/test_backup_restore.py tests/test_image_digest_migration.py tests/test_image_digest_backfill.py tests/test_image_display.py -q
+bash -n scripts/backup.sh && bash -n scripts/restore.sh
+```
+
+Không chạy hai pytest process cùng lúc vì dùng chung DB test.

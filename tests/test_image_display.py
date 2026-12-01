@@ -212,6 +212,28 @@ def test_upload_stores_original_and_display_size(client, upload_dir, size, expec
     assert _dimensions(int(attachment["id"])) == size, "kích thước phải được ghi vào DB"
 
 
+def test_upload_persists_sha256_of_stored_file(client, upload_dir):
+    """Digest phải khớp sha256sum của tệp sau khi đã tước metadata."""
+    an, binh = _pair()
+    assert _login(client, "a@example.com").status_code == 302
+    content = _jpeg(40, 20, orientation=6)
+    content = content[:2] + b"\xff\xfe\x00\x08secret" + content[2:]
+    response = _upload(client, binh["id"], content)
+    assert response.status_code == 201, response.get_data(as_text=True)
+    message_id = response.get_json()["message"]["id"]
+    stored = _stored_file(upload_dir)
+    assert stored.read_bytes() != content, "tệp lưu phải đã bỏ comment JPEG"
+    expected = subprocess.run(
+        ["sha256sum", str(stored)], capture_output=True, text=True, check=True,
+    ).stdout.split()[0]
+    with _admin_connection_scope() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            f"SELECT sha256 FROM `{TEST_DB}`.message_attachments WHERE message_id = %s",
+            (message_id,),
+        )
+        assert cursor.fetchone()[0] == expected
+
+
 def test_orientation_is_reflected_in_stored_dimensions(client, upload_dir):
     """Ảnh chụp dọc (Orientation=6): kích thước lưu là kích thước SAU đổi chỗ.
 

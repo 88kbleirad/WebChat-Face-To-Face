@@ -14,8 +14,8 @@
 - `message_attachments` — **một ảnh cho mỗi tin**: `message_id` là khoá chính **và** khoá ngoại trỏ
   `messages` (`ON DELETE CASCADE`), `storage_name` (tên file do server sinh), `mime`, `byte_size`,
   `width`/`height` (kích thước ảnh **sau khi áp EXIF Orientation**; `NULL` = chưa đo — điền bằng
-  `scripts/backfill_image_dims.py`), `created_at`. Thu hồi tin thì dòng này bị xoá cùng và file trên
-  đĩa bị xoá trong `app.py` (xem [images.md](images.md)).
+  `scripts/backfill_image_dims.py`), `sha256` (hex SHA-256 của bytes sau xử lý; `NULL` = ảnh cũ
+  chưa backfill), `created_at`. Thu hồi tin xoá hàng và file trong `app.py` (xem [images.md](images.md)).
 - `user_blocks` — `(blocker_id, blocked_id)` là khoá chính, FK `ON DELETE CASCADE`, CHECK không tự
   chặn mình; chặn một chiều nhưng hiệu ứng hai chiều (lời mời, gợi ý, tìm kiếm), hộp thư chỉ của
   người chặn bị ẩn.
@@ -48,8 +48,9 @@ trong `migrations/` thay vì xoá dữ liệu:
 | `003_blocks_pins_session_version.sql` | `users.session_version`, `messages.pinned_at`, bảng `user_blocks` |
 | `004_message_attachments.sql` | bảng `message_attachments` (ảnh chat) — không sửa cột/bảng cũ |
 | `005_message_attachment_dimensions.sql` | `message_attachments.width/height` (kích thước ảnh để chừa chỗ khi hiển thị) |
+| `006_message_attachment_sha256.sql` | `message_attachments.sha256` (SHA-256, nullable cho ảnh cũ) |
 
-Thứ tự chạy 001 → 005. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
+Thứ tự chạy 001 → 006. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
 (MariaDB có `ADD COLUMN IF NOT EXISTS`, MySQL 8 thì không, nên cột được kiểm qua `information_schema`
 rồi `PREPARE`/`EXECUTE`; bảng dùng `CREATE TABLE IF NOT EXISTS`).
 
@@ -59,5 +60,10 @@ có `sv` nên không khớp `session_version`) — hãy đăng nhập lại. Mig
 không ảnh hưởng phiên hay dữ liệu tin nhắn cũ. Migration `005` thêm hai cột `NULL` nên cũng không đổi
 dữ liệu; ảnh cũ hiển thị đúng tỉ lệ bằng CSS và có thể giật một lần khi tải, chạy
 `python scripts/backfill_image_dims.py` (thêm `--dry-run` để xem trước) để điền kích thước.
+
+Migration `006` chỉ thêm cột, không băm ảnh cũ. Chạy `python scripts/backfill_image_digests.py
+--dry-run` rồi bỏ `--dry-run` để điền SHA-256 cho dòng còn `NULL`. Thiếu tệp hoặc sai kích thước
+thì giữ `NULL` và báo cáo. Backfill tin cậy nội dung hiện tại, không chứng minh ảnh chưa hỏng từ
+trước đó; dump trước 006 vẫn fallback kích thước khi restore. Xem [database-admin.md](database-admin.md).
 
 Kiểm thử lược đồ/migration: [testing.md](testing.md) (`tests/test_schema.py`, `tests/test_migration.py`).

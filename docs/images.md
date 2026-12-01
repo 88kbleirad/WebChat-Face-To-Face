@@ -18,6 +18,9 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   `<YYYY>/<MM>/<32 hex>.<ext>`, **không** nằm dưới `static/` nên không có URL tĩnh nào chạm tới.
   Thư mục phải **ghi được** bởi tiến trình chạy app và nên sao lưu cùng DB. Ghi file xong mà giao
   dịch DB lỗi thì file bị xoá ngay (không để rác).
+  App lưu SHA-256 của bytes sau xử lý vào `message_attachments.sha256` (migration 006).
+  Restore kiểm digest để bắt cả corruption cùng kích thước; ảnh cũ `NULL` chỉ kiểm size và cảnh
+  báo tới khi chạy `scripts/backfill_image_digests.py`. Xem [database-admin.md](database-admin.md).
 - **Phục vụ**: `GET /media/<attachment_id>` — chỉ hai người trong hội thoại **và** còn là bạn bè
   (bị chặn / huỷ kết bạn ⇒ 404), tin đã thu hồi ⇒ 404. Header: `Content-Type` lấy từ loại đã kiểm,
   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`,
