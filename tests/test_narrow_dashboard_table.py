@@ -86,7 +86,7 @@ def test_dashboard_no_horizontal_overflow(engine, live_server):
             page.fill("input[name=email]", "a@example.com")
             page.fill("input[name=password]", PASSWORD)
             page.click("button[type=submit]")
-            page.wait_for_load_state("load")
+            page.wait_for_url(f"{live_server}/", wait_until="load")
             for width in WIDTHS:
                 page.set_viewport_size({"width": width, "height": 720})
                 page.goto(f"{live_server}/dashboard")
