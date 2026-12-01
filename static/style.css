@@ -544,7 +544,8 @@ th { color: var(--muted); font-weight: 600; }
   .topbar { padding: 10px 12px; }
   .me-name { display: none; }
   .msg { max-width: 88%; }
-  .search-form input { width: 120px; }
+  /* Bề rộng ô tìm kiếm ở màn hẹp nằm ngay sau rule gốc của `.search-form` (bên dưới):
+     đặt ở đây thì rule 180 px phía sau ghi đè, thành rule chết. */
 }
 
 /* ------------------------------ hộp thư --------------------------------- */
@@ -576,8 +577,18 @@ th { color: var(--muted); font-weight: 600; }
 
 /* ------------------------------ công cụ chat ---------------------------- */
 .chat-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.search-form { display: flex; gap: 6px; align-items: center; }
-.search-form input { width: 180px; }
+/* Ô nhập tìm kiếm: 180 px, thu về 120 px ở màn ≤ 760 px. Rule 120 px PHẢI đứng **sau** rule
+   gốc — trước đây nó nằm trong @media phía trên nên bị rule 180 px ghi đè (rule chết), và ở
+   màn 320–390 px cả form rộng cứng ~319 px ⇒ panel 353 px ⇒ trang /search tràn ngang 49 px
+   (320 px) / 9 px (360 px) trên cả ba engine.
+   `min-width: 0` cho cả hàng và ô nhập: mục flex mặc định `min-width: auto` nên không co
+   nhỏ hơn bề rộng nội dung; có nó thì ở màn hẹp (kể cả khi có thanh cuộn dọc lấy 15 px) ô
+   nhập co lại thay vì đẩy cả trang rộng ra. Xem tests/test_narrow_layout.py. */
+.search-form { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.search-form input { width: 180px; min-width: 0; }
+@media (max-width: 760px) {
+  .search-form input { width: 120px; }
+}
 .typing { color: var(--accent); font-size: 12px; }
 .load-more-wrap { display: flex; justify-content: center; padding: 2px 0 8px; }
 
@@ -593,7 +604,10 @@ th { color: var(--muted); font-weight: 600; }
 .reply-who { font-weight: 600; margin-right: 4px; }
 .reply-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.msg-actions { display: flex; gap: 6px; margin-top: 6px; opacity: 0; transition: opacity .12s; }
+/* Cho phép xuống dòng: hàng 5 nút (Trả lời/Cảm xúc/Ghim/Sửa/Thu hồi) không co được (nút là
+   chữ nowrap), nên trên bong bóng hẹp ở màn 320 px nút "Thu hồi" thò ra ngoài bong bóng
+   ~26 px (Chromium) / ~19 px (Firefox, WebKit). Xem tests/test_narrow_layout.py. */
+.msg-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; opacity: 0; transition: opacity .12s; }
 .msg:hover .msg-actions, .msg:focus-within .msg-actions { opacity: 1; }
 .mini {
   background: transparent;
