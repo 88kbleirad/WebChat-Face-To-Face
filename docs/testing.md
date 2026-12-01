@@ -28,6 +28,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_image_display.py` | Hiển thị kiểu Discord: `fit_within` (biên 1×5000/5000×1, không phóng to), kích thước lưu sau đổi chỗ theo EXIF, ảnh động giữ khung, trần 40 MP ⇒ 400 (header ~70 byte), JSON `url`/`display_*` khớp macro, ảnh cũ NULL không có width/height, migration 005, script backfill (idempotent, `--dry-run`) |
 | `test_image_digest_migration.py` | Migration 006 từ schema 004+005: chạy lại giữ dòng cũ/NULL/digest đã có, metadata cột trùng schema mới |
 | `test_image_digest_backfill.py` | SHA-256 backfill: dry-run, idempotent, không ghi đè, thiếu tệp/sai size/traversal/symlink escape |
+| `test_image_error_layout.py` | Ảnh bị xoá tệp trên Chromium/Firefox/WebKit: 320/375/768/1280 px, cả hai phía bong bóng, 7 dạng ảnh kể cả dimensions NULL; bbox giữ tỉ lệ, nội dung không tràn/chồng ngày giờ, resize và retry bằng pointer thật |
 | `test_image_metadata.py` | Tước metadata khi lưu ảnh: JPEG EXIF/GPS + IPTC + COM (chỉ giữ `Orientation` 2..8, cả đầu to), PNG `eXIf`/`tEXt`, WEBP chunk `EXIF` + cờ `VP8X`, tệp hỏng giữ nguyên byte, `/media` trả bản đã tước |
 | `test_image_quota.py` | Hạn mức TỔNG dung lượng ảnh mỗi người (`IMAGE_QUOTA_MB`): vượt trần bị 413 và không ghi tệp, hạn mức theo từng người, thu hồi tin trả lại dung lượng |
 | `test_images.py` | Ảnh (server): magic bytes, đổi đuôi html/svg/php, quá trần, người lạ/bị chặn, CSRF, header `/media`, traversal, lỗi DB, sửa/trả lời/tìm kiếm/inbox, migration 004 |

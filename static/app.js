@@ -127,8 +127,10 @@
     var size = imageReservedSize(img); // đo TRƯỚC khi ẩn ảnh
     var box = document.createElement("div");
     box.className = "msg-image-error";
-    box.style.width = size.width + "px"; // giữ đúng chỗ đã chừa
-    box.style.height = size.height + "px";
+    // Hộp nhỏ cần đủ chỗ cho thông báo/nút; tỉ lệ giúp chiều cao co theo khung hẹp.
+    var width = Math.max(size.width, 160);
+    box.style.width = width + "px";
+    box.style.aspectRatio = width + " / " + size.height;
     box.setAttribute("role", "status");
     var text = document.createElement("span");
     text.className = "msg-image-error-text";
