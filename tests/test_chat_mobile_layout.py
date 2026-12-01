@@ -8,6 +8,10 @@ ngang và đẩy nút "Gửi" ra khỏi mép phải màn 375 px.
 trình duyệt thật rồi đo hình học. Máy nào thiếu Playwright, cài Playwright hỏng hoặc
 thiếu Chromium thì test tự bỏ qua (skip) chứ không báo lỗi, để bộ test vẫn chạy được ở
 môi trường khác (ví dụ runner CI chỉ cài requirements.txt).
+
+Bốn test đầu dùng Chromium (fixture ``mobile_page``). Test cuối chạy được trên nhiều
+engine: nó canh thanh soạn tin ở 320/375 px — lỗi chỉ lộ trên Firefox (xem chú thích
+``ENGINES``), nên CI cài thêm Firefox để test đó chạy thật.
 """
 
 import threading
@@ -155,3 +159,58 @@ def test_message_action_buttons_are_at_least_24px_tall_at_375px(mobile_page, liv
     too_small = [size for size in measured["actionSizes"] if size["height"] < 24]
     assert not too_small, f"nút trong bong bóng thấp hơn 24 px: {too_small}"
     assert measured["overflowX"] <= 0, measured
+
+
+# --- thanh soạn tin ở màn hẹp, kiểm trên từng engine ---------------------------
+# Lỗi được canh: `.composer` là hàng flex gồm <textarea> + "Gửi ảnh" + "Gửi". Mục flex mặc
+# định có `min-width: auto` nên <textarea> không co nhỏ hơn bề rộng suy từ `cols` (mặc định
+# 20). Firefox tính ra ~228 px cho bề rộng đó — lớn hơn bề rộng nội dung của màn 375 px —
+# nên cả hàng tràn ngang và nút "Gửi" ra ngoài màn; Chromium/WebKit tính nhỏ hơn nên không
+# lộ. CSS phải là `min-width: 0` trên <textarea> (static/style.css). Test chạy trên **mọi**
+# engine có mặt (CI cài Chromium + Firefox), engine nào chưa cài thì bỏ qua.
+ENGINES = ("chromium", "firefox")
+
+
+def _engine_page(playwright, engine: str):
+    """Mở engine với khung lớn; engine chưa cài thì skip test đó.
+
+    Phải tạo cửa sổ lớn trước: Firefox headless không tạo nổi cửa sổ nhỏ hơn ~450 px
+    (Playwright báo "Failed to resize window"), nên khung nhỏ được đặt sau bằng
+    ``page.set_viewport_size``.
+    """
+    sync_api = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
+    try:
+        browser = getattr(playwright, engine).launch()
+    except sync_api.Error as exc:  # engine chưa cài (ví dụ WebKit/Firefox ở runner CI khác)
+        pytest.skip(f"không mở được {engine} cho Playwright: {exc}")
+    context = browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=True)
+    return browser, context.new_page()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_composer_fits_narrow_screen_in_every_engine(engine, live_server):
+    """Ở 320 px và 375 px: trang không tràn ngang và nút "Gửi" nằm trọn trong màn."""
+    sync_api = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
+    an, binh = _two_friends()
+    db.send_message(an["id"], binh["id"], "tin để đo thanh soạn tin ở màn hẹp")
+
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _engine_page(playwright, engine)
+        try:
+            _login(page, live_server, "a@example.com")
+            page.goto(f"{live_server}/chat/{binh['id']}")
+            page.wait_for_load_state("load")
+            for width in (320, 375):
+                page.set_viewport_size({"width": width, "height": VIEWPORT["height"]})
+                measured = page.evaluate(MEASURE)
+                assert measured["overflowX"] <= 0, (
+                    f"{engine} ở {width} px: trang tràn ngang {measured['overflowX']} px "
+                    f"(scrollWidth={measured['scrollWidth']}, "
+                    f"clientWidth={measured['clientWidth']})"
+                )
+                assert measured["send"]["right"] <= measured["viewportWidth"] + 0.5, (
+                    f"{engine} ở {width} px: nút Gửi vượt mép phải "
+                    f"(right={measured['send']['right']} > {measured['viewportWidth']})"
+                )
+        finally:
+            browser.close()
