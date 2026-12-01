@@ -519,6 +519,12 @@ figcaption { font-size: 13px; color: var(--muted); }
 figure img { width: 100%; height: auto; background: #fff; border-radius: 8px; }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
+/* Panel CHỨA BẢNG (dashboard) phải co theo khung lưới: mặc định ô lưới có `min-width: auto`
+   nên track của `.main` giãn theo min-content của bảng (418,7 px ở bảng 5 cột) ⇒ cả trang
+   rộng ra. Hạ `min-width` cho riêng panel có bảng (không đổi panel khác), rồi để
+   `.table-scroll` tự cuộn ngang **trong khung của nó**. Xem tests/test_narrow_dashboard_table.py. */
+.panel.table-panel { min-width: 0; }
+.table-scroll { overflow-x: auto; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; }
 
