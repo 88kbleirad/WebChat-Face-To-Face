@@ -59,12 +59,13 @@ jobs:
           # playwright; pytest KHÔNG nằm trong requirements.txt.
           pip install -r requirements-dev.txt
 
-      # Tải Chromium + Firefox + thư viện hệ thống để các test bố cục màn hẹp chạy thật (nếu
-      # thiếu bước này, tests/test_chat_mobile_layout.py tự bỏ qua và CI vẫn xanh nhưng không
-      # canh). Firefox là engine duy nhất lộ lỗi <textarea> không co được (flex `min-width:
-      # auto`) ở màn ≤ 390 px — xem chú thích ENGINES trong file test đó.
-      - name: Cài Chromium + Firefox cho Playwright
-        run: playwright install --with-deps chromium firefox
+# Tải Chromium + Firefox + WebKit + thư viện hệ thống để các test bố cục màn hẹp chạy
+      # thật trên cả ba engine (nếu thiếu bước này, test tự bỏ qua và CI vẫn xanh nhưng không
+      # canh). Firefox là engine lộ lỗi flex `min-width: auto` trên <textarea> (#29); lỗi
+      # .search-form và .msg-actions lộ trên cả ba engine — xem tests/test_chat_mobile_layout.py
+      # và tests/test_narrow_layout.py.
+      - name: Cài Chromium + Firefox + WebKit cho Playwright
+        run: playwright install --with-deps chromium firefox webkit
 
       - name: Tạo database webchat_db_test
         run: |
