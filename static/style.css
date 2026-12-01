@@ -486,7 +486,12 @@ textarea { resize: vertical; }
 .msg-error { align-self: center; background: transparent; border-color: var(--error); color: var(--error); }
 
 .composer { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; }
+/* `min-width: 0` là bắt buộc: mục flex mặc định có min-width: auto nên không co nhỏ hơn
+   kích thước nội dung nhỏ nhất của nó. Với <textarea>, đó là bề rộng suy từ `cols` (mặc
+   định 20) — Firefox tính ra ~228 px, lớn hơn cả màn 375 px, nên thanh soạn tin tràn ngang
+   và đẩy nút "Gửi" ra ngoài màn (Chromium/WebKit tính nhỏ hơn nên không lộ). Cho phép co
+   lại thì hộp nhập nhường chỗ cho hai nút, đúng như mong đợi ở màn hẹp. */
+.composer textarea { flex: 1; min-width: 0; }
 
 /* ------------------------------ dashboard -------------------------------- */
 .filters { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }

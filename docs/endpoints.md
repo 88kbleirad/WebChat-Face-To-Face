@@ -56,7 +56,7 @@ giao diện đặt vào thuộc tính `width`/`height` của `<img>` để chừ
 `/dashboard` khi email không nằm trong `ADMIN_EMAILS`, `404` sửa tin không phải của mình (cả thả cảm
 xúc/ghim tin ngoài cuộc trò chuyện) và mọi trường hợp không có quyền xem ảnh,
 `413` thân request vượt trần — **256 KB cho mọi route, riêng `POST /api/messages/<peer_id>/image`
-được nới lên 5 MiB** — hoặc người dùng đã hết **hạn mức tổng dung lượng ảnh** (`IMAGE_QUOTA_MB`,
+được nới lên 5 MiB (dung lượng **tệp**; request cộng thêm 64 KiB cho phần bao multipart)** — hoặc người dùng đã hết **hạn mức tổng dung lượng ảnh** (`IMAGE_QUOTA_MB`,
 mặc định 100 MB), `429` vượt giới hạn tần suất
 (kèm header `Retry-After`; JSON cho `/api/*`), `503` không kết nối được MySQL (trang HTML hoặc JSON
 cho `/api/*`).

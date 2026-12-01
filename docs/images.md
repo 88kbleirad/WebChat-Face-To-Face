@@ -5,8 +5,12 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
 - **Nhận**: `POST /api/messages/<peer_id>/image` (multipart, trường `image`, CSRF gửi bằng header
   `X-CSRF-Token`). Chỉ nhận **PNG / JPEG / GIF / WEBP**, kiểm bằng **magic bytes** của nội dung —
   tên file và đuôi do client gửi bị bỏ qua; SVG/HTML/PHP đổi đuôi `.png` đều bị từ chối (400).
-- **Giới hạn**: mỗi ảnh ≤ **5 MiB** (chỉ route này được nới trần; mọi route khác vẫn 256 KB),
-  **30 ảnh / 5 phút / người dùng**, và **tổng dung lượng ảnh của mỗi người ≤ 100 MB**
+- **Giới hạn**: mỗi ảnh ≤ **5 MiB** — đo theo **dung lượng tệp**; request của route này được nới
+  lên `IMAGE_MAX_BYTES + 64 KiB` cho **phần bao multipart** (~247 B: headers + boundary + tên tệp),
+  nếu không thì tệp *đúng* 5 MiB sẽ bị 413 ngay ở tầng request. Đây là ngưỡng **khác** với trần
+  **độ phân giải 40 MP** (ảnh 8000×6000 vẫn bị **400** dù tệp chỉ vài chục KB — xem “Kích thước &
+  chừa chỗ”). Ngoài ra: **30 ảnh / 5 phút / người dùng**, và **tổng dung lượng ảnh của mỗi người
+  ≤ 100 MB**
   (`IMAGE_QUOTA_MB`; chỉ tính ảnh còn trong CSDL — thu hồi tin trả lại dung lượng).
   Vượt trần request **hoặc** vượt hạn mức dung lượng ⇒ **413** (hai thông báo khác nhau);
   quá hạn mức *tần suất* ⇒ 429 kèm `Retry-After`.
@@ -44,6 +48,10 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   min(100%, 400px)`, `max-height: 300px`, `height: auto`, `object-fit: contain` (tỉ lệ lấy từ cặp
   thuộc tính). Ảnh cũ chưa có kích thước (`NULL`) hiển thị đúng tỉ lệ bằng CSS và **có thể giật một
   lần**; điền bằng `python scripts/backfill_image_dims.py` (idempotent, `--dry-run`, không sửa tệp).
+  Chừa chỗ dựa vào **cặp thuộc tính `width`/`height`** ở cả hai đường render (macro = lần vẽ đầu,
+  JS = sau khi hydrate): đo `layout-shift` = **0** (3 lần, ảnh 300×2000 / 2000×300 / 4000×3000);
+  gỡ cặp thuộc tính thì CLS nhảy lên **0,04–0,23**. Thêm `aspect-ratio` inline **không** đổi bbox
+  (đo được delta = 0) nên không dùng.
 - **Xem lớn (lightbox)**: bấm ảnh → lớp phủ tối đa **90vw/90vh**, `object-fit: contain`, đóng bằng
   **Esc** / bấm nền / nút đóng, focus **trả về ảnh**, có link **Mở ảnh gốc** (`target="_blank"`,
   `rel="noopener noreferrer"`). Toàn bộ trong `static/app.js` (delegation + `createElement`/

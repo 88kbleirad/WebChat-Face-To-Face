@@ -431,3 +431,109 @@ def test_load_older_with_image_keeps_scroll_position(browser, live_server, monke
     finally:
         ctx_a.close()
         ctx.close()
+
+# --------------------------------------------------------------------------- #
+# Chừa chỗ: (a) width/height attribute vs (b) thêm CSS aspect-ratio inline
+# --------------------------------------------------------------------------- #
+
+RESERVED_INIT = """
+window.__layoutShifts = [];
+try {
+  new PerformanceObserver(function (list) {
+    list.getEntries().forEach(function (e) { if (!e.hadRecentInput) window.__layoutShifts.push(e.value); });
+  }).observe({ type: "layout-shift", buffered: true });
+} catch (error) {}
+"""
+
+MEASURE_RESERVED = """
+() => [...document.querySelectorAll('#bubbles img.msg-image')].map(function (img) {
+  const rect = img.getBoundingClientRect();
+  return {
+    width: +rect.width.toFixed(1),
+    height: +rect.height.toFixed(1),
+    attrWidth: img.getAttribute('width'),
+    attrHeight: img.getAttribute('height'),
+    complete: img.complete,
+    naturalWidth: img.naturalWidth
+  };
+})
+"""
+
+
+def test_reserved_space_comes_from_width_height_not_css_aspect_ratio(
+    browser, live_server, monkeypatch, tmp_path
+):
+    """(a) attribute `width`/`height` chừa đủ chỗ khi ảnh CHƯA tải; (b) `aspect-ratio` inline không đổi gì.
+
+    Đo trên Chromium, giữ request `/media/*` **treo** (handler không continue/fulfill/abort) để ảnh
+    ở đúng trạng thái "chưa tải xong" mà không rơi vào nhánh ảnh lỗi. Kỳ vọng:
+      1. bbox khi chưa tải = kích thước hiển thị (300×2000 → 45×300; 2000×300 → 400×60);
+      2. gán `img.style.aspectRatio` (biến thể b) ⇒ bbox **không đổi** (attribute đã đủ);
+      3. bỏ attribute (mutation) ⇒ bbox khác hẳn ⇒ phép đo thật sự canh việc chừa chỗ;
+      4. tải ảnh thật + observer `layout-shift` ⇒ tổng ≈ 0.
+    """
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path))
+    an, binh = _two_friends()
+    ctx_a = browser.new_context(viewport={"width": 1280, "height": 800})
+    page_a = _open_in(ctx_a, live_server, "a@example.com", binh["id"])
+    for index, (width, height) in enumerate(((300, 2000), (2000, 300)), start=1):
+        _attach_bytes(page_a, _png_bytes(width, height), f"{width}x{height}.png")
+        page_a.wait_for_function(
+            "(n) => document.querySelectorAll('#bubbles .msg-me img.msg-image').length >= n",
+            arg=index,
+            timeout=20000,
+        )
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    ctx.add_init_script(RESERVED_INIT)
+    try:
+        page = ctx.new_page()
+        # Giữ request ảnh treo: ảnh không bao giờ tải xong, cũng không phát sự kiện 'error'.
+        page.route("**/media/*", lambda route: None)
+        _open_chat(page, live_server, "a@example.com", binh["id"])
+        page.wait_for_function(
+            "() => document.querySelectorAll('#bubbles img.msg-image').length === 2",
+            timeout=10000,
+        )
+        page.wait_for_timeout(300)  # để layout ổn định
+
+        before = page.evaluate(MEASURE_RESERVED)
+        assert [box["complete"] for box in before] == [False, False], before
+        assert [(box["width"], box["height"]) for box in before] == [(45.0, 300.0), (400.0, 60.0)], before
+        assert [(box["attrWidth"], box["attrHeight"]) for box in before] == [("45", "300"), ("400", "60")], before
+
+        # (b) biến thể thêm CSS aspect-ratio inline: KHÔNG được đổi bbox.
+        page.evaluate(
+            """() => document.querySelectorAll('#bubbles img.msg-image').forEach(function (img) {
+                 const width = img.getAttribute('width');
+                 const height = img.getAttribute('height');
+                 img.style.aspectRatio = width + ' / ' + height;
+               })"""
+        )
+        with_ratio = page.evaluate(MEASURE_RESERVED)
+        assert [(box["width"], box["height"]) for box in with_ratio] == [
+            (box["width"], box["height"]) for box in before
+        ], (before, with_ratio)
+
+        # (3) mutation: bỏ width/height attribute ⇒ hộp không còn được chừa đúng.
+        page.evaluate(
+            """() => document.querySelectorAll('#bubbles img.msg-image').forEach(function (img) {
+                 img.removeAttribute('width');
+                 img.removeAttribute('height');
+                 img.style.aspectRatio = '';
+               })"""
+        )
+        without_attrs = page.evaluate(MEASURE_RESERVED)
+        assert [(box["width"], box["height"]) for box in without_attrs] != [
+            (box["width"], box["height"]) for box in before
+        ], ("mutation không làm đổi bbox — phép đo không nhạy", before, without_attrs)
+
+        # (4) tải ảnh thật: tổng layout-shift phải ≈ 0 (chừa chỗ đúng nên không giật).
+        page.unroute("**/media/*")
+        page.reload(wait_until="domcontentloaded")
+        _wait_images_loaded(page, 2)
+        shifts = page.evaluate("() => (window.__layoutShifts || []).reduce((a, b) => a + b, 0)")
+        assert shifts <= 0.02, shifts
+    finally:
+        ctx.close()
+        ctx_a.close()
