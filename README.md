@@ -60,7 +60,7 @@ Chi tiết CSP, ProxyFix, hạn mức và cảnh báo nhiều worker: [docs/secu
 ## Kiểm thử
 
 ```bash
-pip install -r requirements-dev.txt && playwright install chromium
+pip install -r requirements-dev.txt && playwright install chromium firefox webkit
 DB_NAME=webchat_db_test pytest -q        # Windows: set DB_NAME=webchat_db_test
 ```
 
