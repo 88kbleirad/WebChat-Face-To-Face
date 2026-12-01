@@ -261,7 +261,8 @@ h3 { font-size: 15px; margin: 0; }
 }
 
 .grid { display: grid; gap: 14px; }
-.grid-4 { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+/* Cùng cách co track với `.grid-3`: giữ 240 px khi đủ chỗ, co theo khung khi hẹp. */
+.grid-4 { grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); }
 /* `min(280px, 100%)` thay cho `280px`: cột không bao giờ rộng hơn khung chứa. Ở màn 320 px,
    nội dung panel chỉ còn ~273–288 px nên track cứng 280 px làm panel rộng 314 px và `.main`
    (grid một cột auto) giãn theo min-content ⇒ cả trang tràn ngang 25 px (Chromium) / 10 px
