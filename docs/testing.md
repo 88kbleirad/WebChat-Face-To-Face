@@ -34,6 +34,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium lẫn Firef
 | `test_login_redirect.py` | Chặn open redirect ở `/login` (`next` chỉ là đường dẫn nội bộ) |
 | `test_messages.py` | Tầng tin nhắn: gửi, đọc theo cặp, phân trang theo id, kiểm tra dữ liệu |
 | `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql`; migration 004 (bảng `message_attachments`) kiểm idempotent cạnh đó, trong `test_images.py::test_migration_004_is_idempotent`; migration 005 (cột `width`/`height`) trong `test_image_display.py` |
+| `test_narrow_dashboard_table.py` | `/dashboard` không tràn ngang ở 320/360/375/390 px trên 3 engine (Chromium + Firefox + WebKit), trình duyệt thật: bảng 5 cột (min-content 418,7 px) phải cuộn ngang trong `.table-scroll` chứ không đẩy `body` (lỗi 164/148/149 px ở 320 px); test đòi có bảng + dòng dữ liệu nên không pass rỗng |
 | `test_new_features.py` | Chặn người dùng, tìm người dùng, ghim tin (IDOR ghim, trần 5 tin với 12 luồng, race chặn ↔ lời mời, XSS trong tên/nội dung) |
 | `test_perf_index.py` | Index ở mức 10 000 tin: truy vấn theo ngày/cặp phải dùng index, không filesort |
 | `test_poll_queries.py` | Tối ưu truy vấn: ngữ cảnh hội thoại 1 câu, mỗi lần poll ≤ 3 câu |
