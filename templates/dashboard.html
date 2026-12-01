@@ -30,9 +30,9 @@
   </div>
 </section>
 
-<section class="panel">
+<section class="panel table-panel">
   <h1>Kích thước các bảng</h1>
-  <table>
+  <div class="table-scroll"><table>
     <thead>
       <tr><th>Bảng</th><th>Số dòng (ước lượng)</th><th>Dữ liệu (KB)</th><th>Index (KB)</th><th>Tổng (KB)</th></tr>
     </thead>
@@ -47,7 +47,7 @@
         </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
 </section>
 
 {% if not has_data %}
@@ -66,25 +66,25 @@
     {% endif %}
   </section>
 
-  <section class="panel">
+  <section class="panel table-panel">
     <h1>Người gửi nhiều tin nhất</h1>
-    <table>
+    <div class="table-scroll"><table>
       <thead><tr><th>Người gửi</th><th>Số tin nhắn</th><th>Tỉ lệ trong khoảng lọc</th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr><td>{{ row.sender_name }}</td><td>{{ "{:,}".format(row.count) }}</td><td>{{ row.share }}%</td></tr>
         {% endfor %}
       </tbody>
-    </table>
+    </table></div>
     <p class="hint small">
       Trang thống kê chỉ hiển thị số liệu tổng hợp — không hiển thị nội dung tin nhắn của người dùng.
     </p>
   </section>
 
   {% if recent %}
-    <section class="panel">
+    <section class="panel table-panel">
       <h1>Tin nhắn gần nhất (đã che nội dung)</h1>
-      <table>
+      <div class="table-scroll"><table>
         <thead><tr><th>Người gửi</th><th>Thời điểm</th><th>Nội dung</th></tr></thead>
         <tbody>
           {% for message in recent %}
@@ -95,7 +95,7 @@
             </tr>
           {% endfor %}
         </tbody>
-      </table>
+      </table></div>
       <p class="hint small">
         Nội dung tin nhắn không được đọc lên khỏi MySQL — chỉ độ dài được hiển thị.
       </p>
