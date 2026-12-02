@@ -60,9 +60,11 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   `rel="noopener noreferrer"`). Toàn bộ trong `static/app.js` (delegation + `createElement`/
   `textContent`, không handler inline, không `<style>` mới ⇒ CSP giữ nguyên).
 - **Ảnh lỗi**: bắt bằng listener `error` ở pha **capture** (ảnh lỗi trước khi script chạy thì kiểm
-  `img.complete && naturalWidth === 0` lúc khởi tạo) → ẩn hẳn `<img>` và hiện hộp giữ **đúng chỗ đã
-  chừa** với chữ “Không tải được ảnh” + nút **Thử lại** (thêm tham số `retry=` để trình duyệt chắc
-  chắn gửi lại request).
+  `img.complete && naturalWidth === 0` lúc khởi tạo) → ẩn hẳn `<img>` và hiện hộp có tỉ lệ co theo
+  khung, với chữ “Không tải được ảnh” + nút **Thử lại**. Riêng ảnh nhỏ/quá dẹt, hộp lỗi nở tối
+  thiểu 160 px (không vượt bong bóng) × 5rem để chữ/nút không đè ngày giờ; ảnh tải được giữ nguyên
+  kích thước. Nút thử lại thêm tham số `retry=` để trình duyệt gửi request mới. Ảnh cũ chưa có
+  dimensions dùng khung mặc định 240×180, vẫn co theo chiều rộng màn hình.
 - **Hạn chế**: chưa có chức năng xoá tài khoản nên nếu có, file ảnh sẽ thành
   mồ côi trên đĩa — chấp nhận, dọn thủ công trong `UPLOAD_DIR`. Ảnh đã lưu trước bản tước metadata
   vẫn còn EXIF trong tệp (script backfill chỉ điền kích thước, không sửa tệp).

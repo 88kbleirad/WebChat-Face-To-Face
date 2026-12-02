@@ -438,7 +438,7 @@ textarea { resize: vertical; }
 .msg-image[hidden] { display: none; }
 .msg-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* Ảnh lỗi: giữ đúng kích thước đã chừa (JS đặt width/height theo chỗ đã chừa), chữ đầy đủ. */
+/* Giữ tỉ lệ chỗ ảnh khi co khung; ảnh nhỏ/dẹt được nở đủ chứa chữ và nút thử lại. */
 .msg-image-error {
   display: flex;
   flex-direction: column;
@@ -447,7 +447,9 @@ textarea { resize: vertical; }
   gap: 8px;
   box-sizing: border-box;
   max-width: min(100%, 400px);
-  max-height: 300px;
+  min-width: min(160px, 100%);
+  min-height: 5rem;
+  margin: 2px 0 6px;
   padding: 8px;
   border: 1px dashed var(--border);
   border-radius: 10px;
@@ -456,6 +458,8 @@ textarea { resize: vertical; }
   font-size: 12px;
   text-align: center;
 }
+.msg-image-error-text { overflow-wrap: anywhere; }
+.msg-image-retry { flex-shrink: 0; }
 
 /* Xem lớn: lớp phủ tối đa 90vw/90vh, ảnh vừa khung và giữ tỉ lệ. */
 .lightbox {
