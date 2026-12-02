@@ -35,7 +35,9 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   một ảnh (bảng tách riêng để sau này mở rộng nhiều ảnh mà không đổi `messages`).
 - **Metadata**: trước khi ghi, **EXIF/XMP/IPTC và chú thích bị tước bỏ** (JPEG: APP1/APP13/COM;
   PNG: `eXIf`/`tEXt`/`iTXt`/`zTXt`/`tIME`; WEBP: chunk `EXIF`/`XMP `) nên **toạ độ GPS, thông tin
-  thiết bị và ảnh thu nhỏ không còn trong tệp** phục vụ qua `/media`. Phần dữ liệu nén không bị
+  thiết bị và ảnh thu nhỏ không còn trong tệp** phục vụ qua `/media`. Với WEBP, khi chunk
+  `EXIF`/`XMP ` bị bỏ thì cờ tương ứng trong `VP8X` (`0x08` cho EXIF, `0x04` cho XMP) cũng được
+  đặt lại về `0`. Phần dữ liệu nén không bị
   giải mã/nén lại (giữ nguyên chất lượng); JPEG **giữ lại thẻ `Orientation` 2..8** để ảnh chụp dọc
   không bị xoay sai. Tệp không phân tích được thì ghi nguyên byte. App **không dùng Pillow**: kích
   thước đọc từ header bằng `image_dims.py` (PNG `IHDR`, JPEG `SOF`, GIF LSD, WEBP `VP8X`/`VP8 `/`VP8L`).
