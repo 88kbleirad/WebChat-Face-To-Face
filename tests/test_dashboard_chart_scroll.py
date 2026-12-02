@@ -119,12 +119,23 @@ def test_dashboard_scrolls_charts_and_tables_inside_their_own_frames(engine, wid
                 assert page.evaluate("() => document.activeElement.className") == "chart-scroll", (
                     f"{engine} ở {width} px: khung biểu đồ không nhận focus"
                 )
-                page.keyboard.press("ArrowRight")
-                page.wait_for_timeout(120)
-                after = page.evaluate("() => document.querySelector('.chart-scroll').scrollLeft")
-                assert after > before, (
+                # WebKit cuộn bằng phím theo kiểu "mượt": trên runner CI chậm, 120 ms chưa đủ
+                # nên lần đầu đọc vẫn 0 (đã đỏ ở CI cho 375-webkit, cùng lúc 320-webkit xanh).
+                # Bấm lại + chờ scrollLeft thay đổi tối đa ~3 s thay vì một mốc thời gian cứng.
+                moved = before
+                for attempt in range(2):
+                    page.keyboard.press("ArrowRight")
+                    for _ in range(6):
+                        page.wait_for_timeout(250)
+                        moved = page.evaluate(
+                            "() => document.querySelector('.chart-scroll').scrollLeft")
+                        if moved > before:
+                            break
+                    if moved > before:
+                        break
+                assert moved > before, (
                     f"{engine} ở {width} px: ArrowRight không cuộn khung biểu đồ "
-                    f"({before} → {after})"
+                    f"({before} → {moved}) sau 2 lần bấm"
                 )
         finally:
             browser.close()
