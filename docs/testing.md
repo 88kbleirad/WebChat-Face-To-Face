@@ -23,6 +23,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_concurrency.py` | 10 thread gửi tin nhắn: không mất dữ liệu, không rò connection |
 | `test_connection_errors.py` | Lỗi kết nối: `DatabaseConnectionError` tiếng Việt, không lộ mật khẩu; mặc định khi thiếu `DB_*` (tài khoản ít quyền `webchat_app`, không phải `root`) + cảnh báo nêu tên từng biến thiếu |
 | `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |
+| `test_dashboard_chart_scroll.py` | Dashboard ở 320/375/768 px trên 3 engine: biểu đồ giữ ≥ 480 px và cuộn trong `.chart-scroll`, trang `scrollWidth − clientWidth = 0`; mọi khung cuộn (2 biểu đồ + ≥3 bảng) có `tabindex="0"`, `role="region"`, `aria-label`; ArrowRight thật sự cuộn khung khi nội dung rộng hơn khung |
 | `test_db_pool.py` | Pool kết nối: tái sử dụng, giới hạn kích thước, hợp đồng lỗi |
 | `test_friend_requests.py` | Bạn bè: gửi/chấp nhận/từ chối lời mời, danh sách, gợi ý |
 | `test_image_dims.py` | Bộ đọc kích thước từ header (PNG/JPEG/GIF/WEBP, `VP8X`/`VP8 `/`VP8L`, WebP động): từ chối header hỏng; EXIF `Orientation` 5..8 ⇒ đổi chỗ rộng/cao (khớp `PIL.ImageOps.exif_transpose`); `image_dims` chạy được khi chặn Pillow; `requirements.txt` không có Pillow |

@@ -595,6 +595,18 @@ textarea { resize: vertical; }
 figure { margin: 0; display: grid; gap: 6px; }
 figcaption { font-size: 13px; color: var(--muted); }
 figure img { width: 100%; height: auto; background: #fff; border-radius: 8px; }
+/* Biểu đồ là ảnh PNG vẽ ở server (724–1793 px ngang). Ở màn hẹp, co `width: 100%` xuống ~240 px
+   làm chữ trong biểu đồ không đọc được (đo 2026-12-02: scale 0,33 ở 320 px), nên giữ bề rộng tối
+   thiểu 480 px và cho **khung cuộn riêng** cuộn ngang — trang không tràn. Khung cuộn có
+   `tabindex="0"` + `aria-label` (đặt trong template) để cuộn được bằng bàn phím.
+   Không cần `min-width: 0` cho panel: `overflow-x: auto` làm min-content của khung bằng 0 nên
+   track lưới `.main` không giãn (đã thử bỏ — test vẫn xanh). */
+.chart-scroll { overflow-x: auto; }
+.chart-scroll img { min-width: 480px; max-width: none; }
+.chart-scroll:focus-visible, .table-scroll:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 /* Panel CHỨA BẢNG (dashboard) phải co theo khung lưới: mặc định ô lưới có `min-width: auto`
