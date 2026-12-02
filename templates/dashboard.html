@@ -32,7 +32,8 @@
 
 <section class="panel table-panel">
   <h1>Kích thước các bảng</h1>
-  <div class="table-scroll"><table>
+  <div class="table-scroll" tabindex="0" role="region"
+       aria-label="Bảng kích thước các bảng — dùng phím mũi tên trái/phải để cuộn ngang"><table>
     <thead>
       <tr><th>Bảng</th><th>Số dòng (ước lượng)</th><th>Dữ liệu (KB)</th><th>Index (KB)</th><th>Tổng (KB)</th></tr>
     </thead>
@@ -58,17 +59,22 @@
   <section class="panel charts">
     {% if charts.daily %}
       <figure><figcaption>Số tin nhắn theo ngày</figcaption>
-        <img alt="Biểu đồ số tin nhắn theo ngày" src="data:image/png;base64,{{ charts.daily }}"></figure>
+        <div class="chart-scroll" tabindex="0" role="region"
+             aria-label="Biểu đồ số tin nhắn theo ngày — dùng phím mũi tên trái/phải để cuộn ngang">
+          <img alt="Biểu đồ số tin nhắn theo ngày" src="data:image/png;base64,{{ charts.daily }}"></div></figure>
     {% endif %}
     {% if charts.senders %}
       <figure><figcaption>Top người gửi nhiều tin nhắn nhất</figcaption>
-        <img alt="Biểu đồ top người gửi tin nhắn" src="data:image/png;base64,{{ charts.senders }}"></figure>
+        <div class="chart-scroll" tabindex="0" role="region"
+             aria-label="Biểu đồ top người gửi tin nhắn — dùng phím mũi tên trái/phải để cuộn ngang">
+          <img alt="Biểu đồ top người gửi tin nhắn" src="data:image/png;base64,{{ charts.senders }}"></div></figure>
     {% endif %}
   </section>
 
   <section class="panel table-panel">
     <h1>Người gửi nhiều tin nhất</h1>
-    <div class="table-scroll"><table>
+    <div class="table-scroll" tabindex="0" role="region"
+         aria-label="Bảng người gửi nhiều tin nhất — dùng phím mũi tên trái/phải để cuộn ngang"><table>
       <thead><tr><th>Người gửi</th><th>Số tin nhắn</th><th>Tỉ lệ trong khoảng lọc</th></tr></thead>
       <tbody>
         {% for row in rows %}
@@ -84,7 +90,8 @@
   {% if recent %}
     <section class="panel table-panel">
       <h1>Tin nhắn gần nhất (đã che nội dung)</h1>
-      <div class="table-scroll"><table>
+      <div class="table-scroll" tabindex="0" role="region"
+           aria-label="Bảng tin nhắn gần nhất — dùng phím mũi tên trái/phải để cuộn ngang"><table>
         <thead><tr><th>Người gửi</th><th>Thời điểm</th><th>Nội dung</th></tr></thead>
         <tbody>
           {% for message in recent %}
