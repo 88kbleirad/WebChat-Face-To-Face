@@ -60,8 +60,9 @@ một khoá giới hạn theo IP (và `X-Forwarded-For` do client tự đặt s�
 ## Hạn chế đã biết
 
 - Một tiến trình: room/badge/hạn mức nằm trong RAM — xem [realtime.md](realtime.md).
-- Ảnh không re-encode ⇒ EXIF/GPS còn nguyên; chưa có xoá tài khoản ⇒ file ảnh có thể mồ côi trên đĩa
-  — xem [images.md](images.md).
+- Ảnh không re-encode (dữ liệu nén giữ nguyên), nhưng metadata EXIF/GPS/XMP/IPTC và văn bản chú thích
+  bị tước ở mức container trước khi ghi (JPEG giữ lại thẻ `Orientation` 2..8) — xem [images.md](images.md).
+  Chưa có chức năng xoá tài khoản nên file ảnh có thể mồ côi trên đĩa.
 - Không dùng eventlet/gevent (phải monkey-patch `mysql-connector`/`pandas`/`matplotlib`).
 
 Kiểm thử bảo mật: [testing.md](testing.md).
