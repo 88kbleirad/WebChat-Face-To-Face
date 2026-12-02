@@ -1,6 +1,12 @@
-flask
+# Phụ thuộc CHẠY app. Ghim đúng phiên bản đang được kiểm (2026-12-02, Python 3.13) — trước đây
+# để trống nên mỗi lần `pip install` (và CI) lấy bản mới nhất, không tái lập được môi trường.
+# Nâng cấp: sửa số ở đây, chạy lại toàn bộ `pytest` rồi mới commit.
+#
+# Lưu ý: danh sách này KHÔNG có Pillow (app đọc kích thước ảnh từ header — xem image_dims.py);
+# Pillow có mặt trong môi trường dev chỉ vì matplotlib phụ thuộc nó, được bộ test dùng để tạo ảnh.
+flask==3.1.3
 flask-socketio==5.7.2
-mysql-connector-python
-pandas
-matplotlib
-python-dotenv
+mysql-connector-python==26.10.0
+pandas==3.1.2
+matplotlib==3.11.2
+python-dotenv==1.2.4
