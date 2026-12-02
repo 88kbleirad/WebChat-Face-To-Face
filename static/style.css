@@ -174,8 +174,22 @@ h3 { font-size: 15px; margin: 0; }
   font-size: 14px;
   padding: 4px 8px;
   border-radius: 999px;
+  min-width: 0;
 }
 .me:hover { background: var(--surface-2); }
+
+/* Tên người dùng dài tối đa 120 ký tự (db.MAX_NAME_LEN) không được kéo thanh trên rộng ra:
+   đo 2026-12-02 ở 768x1024, `a.me` rộng 708,2 px và `div.topbar-right` 792,2 px (mốc 753) nên
+   cả trang tràn ngang 42 px (trang ngắn, không có thanh cuộn dọc) / 57 px (trang dài) trên mọi
+   trang đã đăng nhập. `min-width: 0` cho phép co lại, rồi cắt bằng "…" ở 22rem.
+   Màn ≤ 760 px đã ẩn hẳn tên — xem @media bên dưới. Xem tests/test_chat_viewport_fit.py. */
+.me-name {
+  min-width: 0;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .btn-icon {
   background: transparent;
@@ -502,6 +516,22 @@ textarea { resize: vertical; }
    và đẩy nút "Gửi" ra ngoài màn (Chromium/WebKit tính nhỏ hơn nên không lộ). Cho phép co
    lại thì hộp nhập nhường chỗ cho hai nút, đúng như mong đợi ở màn hẹp. */
 .composer textarea { flex: 1; min-width: 0; }
+
+/* Ô nhập phải luôn nằm trong khung nhìn. `.chat-head` (163,8 px ở 375 px) + thanh "Đã ghim" +
+   `.messages { max-height: 58vh }` làm cả `section.panel.chat` cao hơn màn hình điện thoại, nên
+   `.composer` rơi xuống dưới đáy trang — đo 2026-12-02: ở 375x667 `y = 964,5` (khung cao 667),
+   ở 320x568 `y = 963,4` (khung cao 568), phải cuộn trang mới gõ được. Dính đáy khung nhìn, nền
+   đục để chữ phía sau không lộ qua; kéo rộng hết panel (padding panel là 16 px) thành một thanh
+   liền. Trang vẫn cuộn được như cũ để xem trọn danh sách tin — xem tests/test_chat_viewport_fit.py. */
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  background: var(--surface);
+  margin: 0 -16px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
 
 /* ------------------------------ dashboard -------------------------------- */
 .filters { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }

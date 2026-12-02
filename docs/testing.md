@@ -19,6 +19,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_backup_restore.py` | Backup/restore thật: strict attachment, kiểm mọi hàng, size mismatch, SHA-256 phát hiện đổi bytes cùng kích thước, ảnh legacy cảnh báo fallback, quyền backup và chốt production |
 | `test_chat_features.py` | Chat: đã đọc/chưa đọc, hộp thư, đang nhập, trả lời, sửa |
 | `test_chat_mobile_layout.py` | Bố cục màn hẹp bằng trình duyệt thật (tràn ngang, nút “Gửi”, bề rộng chip, **tap target** nút trong bong bóng tin ≥ 24 px); thanh soạn tin ở 320/375 px chạy trên **từng engine** (Chromium + Firefox — Firefox là engine lộ lỗi `<textarea>` không co được) |
+| `test_chat_viewport_fit.py` | Ô nhập chat phải nằm trong khung nhìn ở 320×568 và 375×667 (`.composer` sticky đáy), danh sách tin vẫn cuộn độc lập; thanh trên không tràn ngang ở 768×1024 và 1024×768 khi tên người dùng dài đúng `db.MAX_NAME_LEN` = 120 ký tự; chạy trên cả 3 engine (Chromium + Firefox + WebKit), thiếu engine thì skip |
 | `test_concurrency.py` | 10 thread gửi tin nhắn: không mất dữ liệu, không rò connection |
 | `test_connection_errors.py` | Lỗi kết nối: `DatabaseConnectionError` tiếng Việt, không lộ mật khẩu; mặc định khi thiếu `DB_*` (tài khoản ít quyền `webchat_app`, không phải `root`) + cảnh báo nêu tên từng biến thiếu |
 | `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |
