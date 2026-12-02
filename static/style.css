@@ -4,6 +4,16 @@
    - Giao diện mặc định: coffee (đặt trong thuộc tính data-theme của <html>).
    ========================================================================== */
 
+/* Biến màu tách theo CÁCH DÙNG để chữ thường đạt WCAG 4.5:1 ở cả 6 theme (đo 2026-12-02):
+   - `--accent` / `--accent-fg`: nền nhấn + chữ trên nền nhấn (nút, nav đang chọn, bong bóng của mình).
+   - `--accent-text`: màu nhấn làm CHỮ/VIỀN trên nền trang (link, `.btn.ghost`, focus) — nền tối
+     cần màu nhấn sáng hơn nền nút; nền sáng cần màu nhấn đậm hơn nền nút.
+   - `--error` (chữ/viền báo lỗi trên nền trang) tách khỏi `--error-solid` + `--error-solid-fg`
+     (huy hiệu/`.btn.danger`): một màu không thể vừa đủ tương phản với nền trang vừa đủ với chữ
+     trên chính nó.
+   - `--success` (chữ "đang hoạt động" trên nền trang) + `--success-fg` (chữ trên nhãn `.tag.match`).
+   Kiểm bằng /data/home/webchat-audit/contrast_palette.py và tests/test_theme_contrast.py. */
+
 :root {
   --bg: #262322;
   --surface: #302e2b;
@@ -13,8 +23,12 @@
   --border: #464440;
   --accent: #a78bfa;
   --accent-fg: #1c1a19;
+  --accent-text: #c4b5fd;
   --success: #7cc35f;
-  --error: #f87171;
+  --success-fg: #08130f;
+  --error: #fb8f8f;
+  --error-solid: #f87171;
+  --error-solid-fg: #2b1414;
   --warning: #f5a97f;
   --radius: 10px;
   --shadow: 0 1px 2px rgba(0, 0, 0, .18);
@@ -25,13 +39,17 @@
   --surface: #ffffff;
   --surface-2: #f1f2f5;
   --fg: #1a202c;
-  --muted: #6b7280;
+  --muted: #556070;
   --border: #e2e5ea;
-  --accent: #5a67d8;
+  --accent: #4c51bf;
   --accent-fg: #ffffff;
-  --success: #16a34a;
-  --error: #dc2626;
-  --warning: #d97706;
+  --accent-text: #4c51bf;
+  --success: #15703c;
+  --success-fg: #ffffff;
+  --error: #b91c1c;
+  --error-solid: #b91c1c;
+  --error-solid-fg: #ffffff;
+  --warning: #9a4c05;
 }
 
 [data-theme="dark"] {
@@ -41,10 +59,14 @@
   --fg: #e5e7eb;
   --muted: #9aa3b2;
   --border: #2c313a;
-  --accent: #8b5cf6;
+  --accent: #7c3aed;
   --accent-fg: #ffffff;
+  --accent-text: #a78bfa;
   --success: #4ade80;
+  --success-fg: #08130f;
   --error: #f87171;
+  --error-solid: #f87171;
+  --error-solid-fg: #2b1414;
   --warning: #fbbf24;
 }
 
@@ -57,8 +79,12 @@
   --border: #2f3a35;
   --accent: #3ebc96;
   --accent-fg: #08130f;
+  --accent-text: #3ebc96;
   --success: #70c217;
+  --success-fg: #08130f;
   --error: #f87171;
+  --error-solid: #f87171;
+  --error-solid-fg: #2b1414;
   --warning: #fbbf24;
 }
 
@@ -71,8 +97,12 @@
   --border: #3b3d52;
   --accent: #bd93f9;
   --accent-fg: #1d1e28;
+  --accent-text: #bd93f9;
   --success: #50fa7b;
-  --error: #ff5555;
+  --success-fg: #08130f;
+  --error: #ff8585;
+  --error-solid: #ff5555;
+  --error-solid-fg: #2b1414;
   --warning: #ffb86c;
 }
 
@@ -85,8 +115,12 @@
   --border: #3a2b3f;
   --accent: #f97316;
   --accent-fg: #1a1020;
+  --accent-text: #f97316;
   --success: #84cc16;
+  --success-fg: #08130f;
   --error: #fb7185;
+  --error-solid: #fb7185;
+  --error-solid-fg: #2b1414;
   --warning: #fbbf24;
 }
 
@@ -99,7 +133,7 @@ body {
   font: 15px/1.55 system-ui, "Segoe UI", Roboto, Arial, sans-serif;
 }
 
-a { color: var(--accent); }
+a { color: var(--accent-text); }
 code {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -152,8 +186,8 @@ h3 { font-size: 15px; margin: 0; }
 .navlink.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 
 .badge {
-  background: var(--error);
-  color: #fff;
+  background: var(--error-solid);
+  color: var(--error-solid-fg);
   font-size: 11px;
   font-weight: 700;
   border-radius: 999px;
@@ -294,7 +328,7 @@ h3 { font-size: 15px; margin: 0; }
   gap: 10px;
   align-content: start;
 }
-.user-card:hover { border-color: var(--accent); }
+.user-card:hover { border-color: var(--accent-text); }
 .user-head { display: flex; align-items: center; gap: 10px; }
 .user-head > div { display: grid; gap: 2px; min-width: 0; }
 .user-head h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -333,7 +367,7 @@ h3 { font-size: 15px; margin: 0; }
   white-space: nowrap;
 }
 .tag.outline { background: transparent; color: var(--muted); border: 1px solid var(--border); }
-.tag.match { background: var(--success); color: #08130f; }
+.tag.match { background: var(--success); color: var(--success-fg); }
 
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
@@ -353,8 +387,8 @@ h3 { font-size: 15px; margin: 0; }
 }
 .btn:hover { filter: brightness(1.08); }
 .btn:disabled { opacity: .55; cursor: default; }
-.btn.ghost { background: transparent; color: var(--accent); border-color: var(--accent); }
-.btn.danger { background: var(--error); color: #fff; }
+.btn.ghost { background: transparent; color: var(--accent-text); border-color: var(--accent-text); }
+.btn.danger { background: var(--error-solid); color: var(--error-solid-fg); }
 
 /* ------------------------------ biểu mẫu --------------------------------- */
 .field { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
@@ -366,7 +400,7 @@ input, select, textarea {
   color: var(--fg);
   font: inherit;
 }
-input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 textarea { resize: vertical; }
 
 .auth { display: grid; gap: 16px; grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr); align-items: start; }
@@ -454,7 +488,7 @@ textarea { resize: vertical; }
   cursor: zoom-in;
 }
 .msg-image[hidden] { display: none; }
-.msg-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg-image:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* Giữ tỉ lệ chỗ ảnh khi co khung; ảnh nhỏ/dẹt được nở đủ chứa chữ và nút thử lại. */
 .msg-image-error {
@@ -509,7 +543,9 @@ textarea { resize: vertical; }
 .lightbox-open { bottom: 16px; left: 50%; transform: translateX(-50%); text-decoration: none; }
 .msg .meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
 .msg-me { align-self: flex-end; background: var(--accent); color: var(--accent-fg); border-color: transparent; }
-.msg-me .meta { color: var(--accent-fg); opacity: .75; }
+/* .75 làm cặp chữ/nền xuống dưới 4.5:1 (đo 2026-12-02: light 3.46, dark 3.08); .9 + màu accent
+   đã tinh chỉnh vẫn giữ được thứ bậc thị giác và đạt ngưỡng (light 5.61, dark 4.91). */
+.msg-me .meta { color: var(--accent-fg); opacity: .9; }
 .msg-them { align-self: flex-start; background: var(--surface-2); }
 .msg-error { align-self: center; background: transparent; border-color: var(--error); color: var(--error); }
 
@@ -605,8 +641,8 @@ th { color: var(--muted); font-weight: 600; }
   text-decoration: none;
   color: var(--fg);
 }
-.inbox-item:hover { border-color: var(--accent); }
-.inbox-item.unread { box-shadow: inset 3px 0 0 var(--accent); }
+.inbox-item:hover { border-color: var(--accent-text); }
+.inbox-item.unread { box-shadow: inset 3px 0 0 var(--accent-text); }
 .inbox-body { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .inbox-top { display: flex; align-items: center; gap: 8px; }
 .inbox-time { margin-left: auto; white-space: nowrap; }
@@ -617,7 +653,7 @@ th { color: var(--muted); font-weight: 600; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.unread-pill { background: var(--error); color: #fff; }
+.unread-pill { background: var(--error-solid); color: var(--error-solid-fg); }
 
 /* ------------------------------ công cụ chat ---------------------------- */
 .chat-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -640,11 +676,11 @@ th { color: var(--muted); font-weight: 600; }
 @media (max-width: 760px) {
   .search-form input { width: 120px; }
 }
-.typing { color: var(--accent); font-size: 12px; }
+.typing { color: var(--accent-text); font-size: 12px; }
 .load-more-wrap { display: flex; justify-content: center; padding: 2px 0 8px; }
 
 .reply-quote {
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--accent-text);
   padding: 2px 8px;
   margin-bottom: 6px;
   font-size: 12px;
@@ -677,9 +713,13 @@ th { color: var(--muted); font-weight: 600; }
 }
 .mini:hover { background: rgba(127, 127, 127, .18); }
 
-.msg.is-deleted .text { font-style: italic; opacity: .7; }
+/* Chữ "Tin nhắn đã bị thu hồi" là thông tin thật: bỏ opacity .7 (đo được 3.0–3.3:1) — in nghiêng
+   đã đủ phân biệt. */
+.msg.is-deleted .text { font-style: italic; }
 .msg.seen .seen-mark { }
-.edited-mark, .seen-mark { font-size: 11px; opacity: .8; }
+/* 11 px + opacity .8 làm chữ xuống dưới 4.5:1 (nhất là khi lồng trong .msg-me .meta .9); giữ
+   cỡ nhỏ để phân biệt, bỏ alpha. */
+.edited-mark, .seen-mark { font-size: 11px; }
 
 /* Thanh "Đã ghim" (chat.html dựng bằng textContent): min-height 28px cho mục ghim để
    bấm/chạm được trên điện thoại — cùng chuẩn với .reaction-chip (WCAG 2.5.8).
@@ -698,7 +738,7 @@ th { color: var(--muted); font-weight: 600; }
   margin-bottom: 8px;
 }
 .pinned-bar[hidden] { display: none; }
-.pinned-label { font-size: 12px; font-weight: 600; opacity: .85; white-space: nowrap; }
+.pinned-label { font-size: 12px; font-weight: 600; white-space: nowrap; }
 .pinned-list {
   display: flex;
   flex-wrap: wrap;

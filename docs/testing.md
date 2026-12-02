@@ -56,6 +56,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_security.py` | SQL injection qua mọi tham số không làm hỏng dữ liệu |
 | `test_small_screen_targets.py` | Hai lỗi khó dùng của audit responsive 2026-12-02, trình duyệt thật trên 3 engine: `/search` có đủ 12 kết quả (trang cao, có thanh cuộn dọc) không tràn ngang ở 320 px (`.search-panel { min-width: 0 }`, trước sửa tràn 4 px trên Chromium); link trong câu ở `/login`, `/signup` cao ≥ 24 px (trước sửa 15–17 px) |
 | `test_stats.py` | Số liệu thống kê dashboard: tổng quan, lọc theo ngày, kích thước bảng |
+| `test_theme_contrast.py` | Tương phản màu ở **cả 6 theme** (Chromium thật, computed style): mọi cặp chữ/nền đạt 4,5:1 (chữ lớn ≥ 24 px / ≥ 18,66 px + bold: 3:1) theo công thức WCAG sRGB→linear; canh `.btn.danger`, `#unread-badge`, `.btn.ghost`, `.msg-me .meta`, `.reply-quote`, `.hint`/`.k`, huy hiệu, `.tag.match`; đo trên `/`, `/friends`, `/chat/<peer>`, `/dashboard`, `/login` nên không pass rỗng |
 | `test_test_db_script.py` | `test_db.py` (script kiểm thử thủ công) chạy đúng trên database test |
 | `test_users.py` | Tầng người dùng: tạo tài khoản, chuẩn hoá email, lưu hồ sơ |
 | `test_vulnerabilities.py` | Các lỗ hổng đã bịt: dashboard theo email, open redirect, `session_version`, header/CSP + nonce, 413, IDOR sửa/thu hồi tin, race lời mời 25 vòng, hash giả chống lộ email qua thời gian |
