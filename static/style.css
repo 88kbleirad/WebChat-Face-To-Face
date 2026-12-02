@@ -372,6 +372,10 @@ textarea { resize: vertical; }
 .auth { display: grid; gap: 16px; grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr); align-items: start; }
 .auth-card form { display: grid; gap: 12px; margin: 12px 0; }
 .auth-side ul, .auth-side ol { margin: 0; padding-left: 20px; color: var(--muted); }
+/* Link trong câu ở hai trang xác thực: hộp dòng chữ chỉ cao 15 px (đo 2026-12-02), dưới
+   chuẩn chạm 24 px của repo. `inline-block` + padding dọc cho mục bấm cao ≥ 24 px mà câu
+   vẫn liền mạch; không đổi bố cục ngang (đo: khung 320 px không tràn). */
+.auth-card p a { display: inline-block; padding: 5px 0; }
 
 .form-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .form-grid .span-2 { grid-column: 1 / -1; }
@@ -624,6 +628,13 @@ th { color: var(--muted); font-weight: 600; }
    `min-width: 0` cho cả hàng và ô nhập: mục flex mặc định `min-width: auto` nên không co
    nhỏ hơn bề rộng nội dung; có nó thì ở màn hẹp (kể cả khi có thanh cuộn dọc lấy 15 px) ô
    nhập co lại thay vì đẩy cả trang rộng ra. Xem tests/test_narrow_layout.py. */
+/* Panel của /search là ô lưới `.main`: mặc định `min-width: auto` khiến track giãn theo
+   min-content của form (ô nhập có bề rộng nội tại 216 px ⇒ form 258,8 px ⇒ panel 292,8 px).
+   Khi trang có thanh cuộn dọc (clientWidth 305 ở khung 320) panel vượt mép 3,8 px ⇒ trang
+   tràn 4 px — đo trên Chromium 2026-12-02, cả cỡ chữ 16 và 24 px. Cho panel co lại như
+   `.chat` và `.panel.table-panel`; form đã có `min-width: 0` nên ô nhập tự co trong khung.
+   Xem tests/test_small_screen_targets.py. */
+.search-panel { min-width: 0; }
 .search-form { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .search-form input { width: 180px; min-width: 0; }
 @media (max-width: 760px) {
