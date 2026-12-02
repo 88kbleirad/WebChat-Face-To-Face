@@ -34,9 +34,20 @@ pip install -r requirements.txt
 # DB mới: import schema.sql (tạo webchat_db) — phpMyAdmin → Import, hoặc: mysql -u root < schema.sql
 # DB đã tạo bằng schema.sql đời trước: chạy lần lượt migrations 001 → 006 (idempotent) thay vì xoá
 for f in migrations/00*.sql; do mysql -u root webchat_db < "$f"; done
+# Tài khoản MySQL cho app — BẮT BUỘC nếu giữ DB_USER=webchat_app (mặc định của .env.example):
+# chạy script tạo 3 tài khoản ít quyền (app / migration / backup), rồi đặt DB_PASSWORD trong .env
+# bằng đúng DB_APP_PASSWORD vừa sinh. Máy chỉ có client MySQL trong container (XAMPP Docker,
+# MariaDB Docker…) thì thêm MYSQL_DOCKER=<tên container> vào lệnh dưới.
+export DB_APP_PASSWORD="$(openssl rand -hex 16)"
+DB_MIGRATION_PASSWORD="$(openssl rand -hex 16)" DB_BACKUP_PASSWORD="$(openssl rand -hex 16)" \
+  bash scripts/create_db_users.sh
+# Chỉ trên máy dev cho nhanh: bỏ qua bước trên và đặt DB_USER=root trong .env
+# (root của XAMPP có toàn quyền — không dùng cách này khi chạy thật).
 cp .env.example .env        # Windows: copy .env.example .env
 python app.py               # http://127.0.0.1:5000
 ```
+> Nếu bỏ bước tài khoản: `DB_USER=webchat_app` không tồn tại ⇒ app trả **503** ngay lần chạm DB
+> (`Sai tài khoản hoặc mật khẩu MySQL`). Chi tiết quyền từng tài khoản: [docs/database-admin.md](docs/database-admin.md).
 
 Đăng ký tài khoản đầu tiên trong trình duyệt; tài khoản thứ hai sẽ hiện ở mục “Kết nối người học mới”.
 Muốn mở `/dashboard`, thêm email vào `ADMIN_EMAILS` (`users.role = 'admin'` **không** còn mở dashboard).
@@ -63,7 +74,13 @@ Chi tiết CSP, ProxyFix, hạn mức và cảnh báo nhiều worker: [docs/secu
 ```bash
 pip install -r requirements-dev.txt && playwright install chromium firefox webkit
 DB_NAME=webchat_db_test pytest -q        # Windows: set DB_NAME=webchat_db_test
+# Máy KHÔNG có `mysql`/`mysqldump` trên PATH (client chỉ nằm trong container) — vd máy dev này:
+MYSQL_DOCKER=ai-chat-mysql DB_NAME=webchat_db_test pytest -q
 ```
+
+Thiếu `MYSQL_DOCKER` khi máy không có client MySQL: `test_backup_restore.py` và
+`test_db_users.py` **tự skip** kèm lý do (không đỏ giả); CI trên GitHub cài client nên hai file
+này chạy thật.
 
 Test tự dựng DB test từ `schema.sql` và từ chối chạy trên `webchat_db`. Danh sách file test:
 [docs/testing.md](docs/testing.md).

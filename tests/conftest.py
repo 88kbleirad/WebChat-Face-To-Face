@@ -7,6 +7,7 @@
 """
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -146,6 +147,17 @@ def count_rows(table: str) -> int:
         return int(row[0]) if row else 0
 
 
+def mysql_client_available() -> bool:
+    """True nếu máy có client MySQL dùng được: trên PATH, hoặc trong container qua MYSQL_DOCKER.
+
+    Các script của repo (``create_db_users.sh``, ``backup.sh``/``restore.sh``) cần client này;
+    thiếu nó thì test phải **skip** kèm lý do, không được đỏ giả (xem ``tests/test_db_users.py``).
+    """
+    if os.environ.get("MYSQL_DOCKER"):
+        return shutil.which("docker") is not None
+    return shutil.which("mysql") is not None
+
+
 def server_skips_grants() -> bool:
     """True nếu máy chủ MySQL đang chạy với ``--skip-grant-tables``."""
     with _admin_connection_scope() as conn, conn.cursor() as cursor:
@@ -233,6 +245,11 @@ def db_accounts():
     """Ba tài khoản ít quyền tên ngẫu nhiên, tạo bằng chính script của repo; xoá sau test."""
     if not CREATE_DB_USERS_SCRIPT.is_file():
         pytest.fail(f"thiếu {CREATE_DB_USERS_SCRIPT.relative_to(REPO_ROOT)} (kế hoạch bước 3)")
+    if not mysql_client_available():
+        pytest.skip(
+            "không có 'mysql' trên PATH và MYSQL_DOCKER chưa đặt — scripts/create_db_users.sh "
+            "cần client MySQL (máy chỉ có client trong Docker thì đặt MYSQL_DOCKER=<container>)"
+        )
     if not admin_can_create_users():
         pytest.skip("tài khoản admin của máy này không tạo được user (thiếu CREATE USER)")
 
