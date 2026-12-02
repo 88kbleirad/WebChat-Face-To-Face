@@ -61,6 +61,10 @@ Gửi ảnh một-một; ảnh chỉ hai người trong hội thoại xem đư�
   **Esc** / bấm nền / nút đóng, focus **trả về ảnh**, có link **Mở ảnh gốc** (`target="_blank"`,
   `rel="noopener noreferrer"`). Toàn bộ trong `static/app.js` (delegation + `createElement`/
   `textContent`, không handler inline, không `<style>` mới ⇒ CSP giữ nguyên).
+  Ảnh có `display_width` **hoặc** `display_height` < **24 px** (1×1, 10×10, 23×23 …) **không** mở
+  lightbox: không `role="button"`, không `tabindex`, không con trỏ `zoom-in`, bấm/Enter cũng không
+  hiện lớp phủ — ảnh 1 px là mục bấm vô nghĩa (audit 2026-12-02). Hộp ảnh vẫn giữ đúng
+  `display_*` (không phóng to); từ 24×24 trở lên hoạt động như cũ.
 - **Ảnh lỗi**: bắt bằng listener `error` ở pha **capture** (ảnh lỗi trước khi script chạy thì kiểm
   `img.complete && naturalWidth === 0` lúc khởi tạo) → ẩn hẳn `<img>` và hiện hộp có tỉ lệ co theo
   khung, với chữ “Không tải được ảnh” + nút **Thử lại**. Riêng ảnh nhỏ/quá dẹt, hộp lỗi nở tối

@@ -106,6 +106,16 @@
   var lightbox = null;       // lớp phủ đang mở
   var lightboxOrigin = null; // ảnh đã mở lớp phủ (để trả focus về khi đóng)
 
+  // Ảnh nhỏ hơn 24 px mỗi cạnh (1×1, 10×10, 23×23 …) không phải mục bấm được: không gắn
+  // `role=button`/`tabindex`, không con trỏ zoom, bấm vào cũng không mở lightbox. Hộp ảnh vẫn
+  // giữ đúng kích thước hiển thị `display_*` của server (không phóng to).
+  var ZOOM_MIN_PX = 24;
+
+  function isZoomable(img) {
+    var size = imageReservedSize(img);
+    return size.width >= ZOOM_MIN_PX && size.height >= ZOOM_MIN_PX;
+  }
+
   function imageReservedSize(img) {
     var width = parseInt(img.getAttribute("width") || "0", 10);
     var height = parseInt(img.getAttribute("height") || "0", 10);
@@ -235,10 +245,21 @@
   function decorateImage(img) {
     if (!img || img.dataset.imageDecorated === "1") return;
     img.dataset.imageDecorated = "1";
-    img.tabIndex = 0;
-    img.setAttribute("role", "button");
-    if (!img.getAttribute("aria-label")) img.setAttribute("aria-label", "Xem lớn ảnh đính kèm");
     img.dataset.imageSrc = img.getAttribute("src") || "";
+    if (isZoomable(img)) {
+      img.dataset.imageZoom = "1";
+      img.classList.add("can-zoom");
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      if (!img.getAttribute("aria-label")) img.setAttribute("aria-label", "Xem lớn ảnh đính kèm");
+    } else {
+      // Ảnh tí hon: giữ nguyên hộp `display_*`, chỉ bỏ hết dấu hiệu "bấm được".
+      delete img.dataset.imageZoom;
+      img.classList.remove("can-zoom");
+      img.removeAttribute("tabindex");
+      img.removeAttribute("role");
+      img.removeAttribute("aria-label");
+    }
     // Ảnh có thể đã lỗi TRƯỚC khi script này chạy: sự kiện 'error' đã trôi qua, nên kiểm trạng thái.
     if (img.complete && img.naturalWidth === 0) markImageFailed(img);
   }
@@ -262,6 +283,7 @@
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (!target || target.tagName !== "IMG" || !target.classList.contains("msg-image")) return;
+    if (target.dataset.imageZoom !== "1") return;
     openLightbox(target);
   });
 
@@ -269,6 +291,7 @@
     if (event.key !== "Enter" && event.key !== " ") return;
     var target = event.target;
     if (!target || target.tagName !== "IMG" || !target.classList.contains("msg-image")) return;
+    if (target.dataset.imageZoom !== "1") return;
     event.preventDefault();
     openLightbox(target);
   });
