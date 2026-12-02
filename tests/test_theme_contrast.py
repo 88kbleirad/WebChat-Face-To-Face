@@ -167,12 +167,21 @@ def test_text_contrast_meets_wcag_in_every_theme(theme, live_server):
             browser.close()
 
     selectors = {row["sel"] for row in rows}
-    assert len(rows) >= 120, f"{theme}: chỉ đo được {len(rows)} cặp — guard chống pass rỗng"
+    # Phần tử có `opacity` hiệu dụng = 0 (ví dụ `.msg-actions` khi `@media (hover: none)` không
+    # khớp) không được vẽ ra ⇒ không có yêu cầu tương phản. Chromium trên runner CI báo
+    # `hover: hover` còn máy local báo `hover: none`, nên nếu không lọc thì test phụ thuộc môi
+    # trường (đã gặp trên CI: 18 cặp `button.mini.act-*` alpha=0.00 bị tính là vi phạm). Mọi chữ
+    # chỉ mờ một phần (`.msg-me .meta` .9) vẫn bị kiểm.
+    visible = [row for row in rows if row["alpha"] > 0]
+    assert len(visible) >= 120, (
+        f"{theme}: chỉ đo được {len(visible)} cặp chữ hiển thị trong {len(rows)} cặp — "
+        f"guard chống pass rỗng"
+    )
     assert any("btn.danger" in sel for sel in selectors), f"{theme}: không thấy .btn.danger"
     assert any("badge" in sel for sel in selectors), f"{theme}: không thấy .badge"
 
     failures = []
-    for row in rows:
+    for row in visible:
         alpha = row["alpha"]
         fg = [row["fg"][i] * alpha + row["bg"][i] * (1 - alpha) for i in range(3)]
         ratio = _ratio(fg, row["bg"])
@@ -184,6 +193,6 @@ def test_text_contrast_meets_wcag_in_every_theme(theme, live_server):
                 f"alpha={alpha:.2f} size={row['size']})"
             )
     assert not failures, (
-        f"theme {theme}: {len(failures)}/{len(rows)} cặp chữ/nền dưới ngưỡng WCAG "
+        f"theme {theme}: {len(failures)}/{len(visible)} cặp chữ/nền dưới ngưỡng WCAG "
         f"(4.5:1 chữ thường, 3:1 chữ lớn):\n" + "\n".join(failures[:10])
     )
