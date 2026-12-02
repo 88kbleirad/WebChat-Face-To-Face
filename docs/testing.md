@@ -54,6 +54,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_safety.py` | Bộ test từ chối chạy trên database thật `webchat_db` |
 | `test_schema.py` | `schema.sql`: idempotent, bảng, cột, kiểu, index, khoá ngoại, charset utf8mb4 |
 | `test_security.py` | SQL injection qua mọi tham số không làm hỏng dữ liệu |
+| `test_small_screen_targets.py` | Hai lỗi khó dùng của audit responsive 2026-12-02, trình duyệt thật trên 3 engine: `/search` có đủ 12 kết quả (trang cao, có thanh cuộn dọc) không tràn ngang ở 320 px (`.search-panel { min-width: 0 }`, trước sửa tràn 4 px trên Chromium); link trong câu ở `/login`, `/signup` cao ≥ 24 px (trước sửa 15–17 px) |
 | `test_stats.py` | Số liệu thống kê dashboard: tổng quan, lọc theo ngày, kích thước bảng |
 | `test_test_db_script.py` | `test_db.py` (script kiểm thử thủ công) chạy đúng trên database test |
 | `test_users.py` | Tầng người dùng: tạo tài khoản, chuẩn hoá email, lưu hồ sơ |
