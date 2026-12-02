@@ -485,8 +485,11 @@ textarea { resize: vertical; }
   border-radius: 10px;
   margin: 2px 0 6px;
   background: rgba(0, 0, 0, .08);
-  cursor: zoom-in;
+  cursor: default; /* chỉ ảnh đủ lớn mới có con trỏ zoom — xem .msg-image.can-zoom */
 }
+/* Ảnh nhỏ hơn 24 px mỗi cạnh không mở được lightbox (app.js chỉ gắn `.can-zoom` cho ảnh đủ
+   lớn), nên không được gợi ý là mục bấm được. Hộp ảnh vẫn giữ đúng `display_*`. */
+.msg-image.can-zoom { cursor: zoom-in; }
 .msg-image[hidden] { display: none; }
 .msg-image:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 

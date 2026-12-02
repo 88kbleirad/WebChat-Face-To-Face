@@ -54,6 +54,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_safety.py` | Bộ test từ chối chạy trên database thật `webchat_db` |
 | `test_schema.py` | `schema.sql`: idempotent, bảng, cột, kiểu, index, khoá ngoại, charset utf8mb4 |
 | `test_security.py` | SQL injection qua mọi tham số không làm hỏng dữ liệu |
+| `test_small_image_no_zoom.py` | Ảnh tí hon không giả làm mục bấm được (3 engine, trình duyệt thật): 1×1, 10×10, 23×23 ⇒ không `role=button`/`tabindex`/`cursor: zoom-in`, bấm + Enter không mở lightbox; 24×24 và 300×200 vẫn mở + Esc đóng; hộp ảnh giữ đúng `display_*` (không phóng to) |
 | `test_small_screen_targets.py` | Hai lỗi khó dùng của audit responsive 2026-12-02, trình duyệt thật trên 3 engine: `/search` có đủ 12 kết quả (trang cao, có thanh cuộn dọc) không tràn ngang ở 320 px (`.search-panel { min-width: 0 }`, trước sửa tràn 4 px trên Chromium); link trong câu ở `/login`, `/signup` cao ≥ 24 px (trước sửa 15–17 px) |
 | `test_stats.py` | Số liệu thống kê dashboard: tổng quan, lọc theo ngày, kích thước bảng |
 | `test_theme_contrast.py` | Tương phản màu ở **cả 6 theme** (Chromium thật, computed style): mọi cặp chữ/nền đạt 4,5:1 (chữ lớn ≥ 24 px / ≥ 18,66 px + bold: 3:1) theo công thức WCAG sRGB→linear; canh `.btn.danger`, `#unread-badge`, `.btn.ghost`, `.msg-me .meta`, `.reply-quote`, `.hint`/`.k`, huy hiệu, `.tag.match`; đo trên `/`, `/friends`, `/chat/<peer>`, `/dashboard`, `/login` nên không pass rỗng |
