@@ -79,7 +79,10 @@ def _login(page, base: str, email: str) -> None:
     page.fill("input[name=email]", email)
     page.fill("input[name=password]", PASSWORD)
     page.click("button[type=submit]")
-    page.wait_for_load_state("load")
+    # WebKit không đợi điều hướng sau POST /login: `wait_for_load_state("load")` thoả mãn ngay
+    # trên trang đăng nhập cũ, rồi lệnh goto kế tiếp bị 302 về /login và test đo nhầm trang
+    # (đã gặp trên CI: POST /login 302 → GET /chat/2 302 → GET /login 200, composer = None).
+    page.wait_for_url(f"{base}/", wait_until="load")
 
 
 def _two_friends(name_a: str = "Nguyễn Văn A"):

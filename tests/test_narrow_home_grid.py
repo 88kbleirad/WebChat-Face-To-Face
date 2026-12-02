@@ -85,7 +85,9 @@ def test_homepage_no_horizontal_overflow(engine, live_server):
             page.fill("input[name=email]", "a@example.com")
             page.fill("input[name=password]", PASSWORD)
             page.click("button[type=submit]")
-            page.wait_for_load_state("load")
+            # WebKit không đợi điều hướng sau POST /login (load state thoả mãn ngay trên trang
+            # cũ): chờ đúng URL, nếu không lệnh goto kế tiếp bị 302 về /login.
+            page.wait_for_url(f"{live_server}/", wait_until="load")
             for width in WIDTHS:
                 page.set_viewport_size({"width": width, "height": 720})
                 page.goto(f"{live_server}/")

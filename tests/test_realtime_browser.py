@@ -103,7 +103,9 @@ def _login(page, base: str, email: str) -> None:
     page.fill("input[name=email]", email)
     page.fill("input[name=password]", PASSWORD)
     page.click("button[type=submit]")
-    page.wait_for_load_state("load")
+    # WebKit không đợi điều hướng sau POST /login (load state thoả mãn ngay trên trang cũ):
+    # chờ đúng URL sau đăng nhập, nếu không lệnh goto kế tiếp bị 302 về /login.
+    page.wait_for_url(f"{base}/", wait_until="load")
 
 
 def _transport(page) -> str:
