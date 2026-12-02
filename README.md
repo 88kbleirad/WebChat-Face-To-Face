@@ -21,7 +21,7 @@ trang dashboard vẽ thống kê cơ sở dữ liệu bằng pandas + matplotlib
 | Chat | Trả lời kèm trích dẫn, sửa, thu hồi, tải tin cũ, tìm trong hội thoại, “Đã xem”, “đang nhập”. |
 | Ảnh | Gửi ảnh 1-1 (png/jpeg/gif/webp kiểm bằng nội dung, tối đa 5 MiB, 30 ảnh/5 phút); chỉ hai người trong hội thoại xem được. |
 | Cảm xúc | Mỗi người một emoji cho mỗi tin; thu hồi tin thì cảm xúc biến mất và không tính vào tin chưa đọc. |
-| Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`. |
+| Giao diện | 6 bộ màu chọn trên thanh điều hướng, lưu trong `localStorage`; chữ/nền đạt tương phản WCAG 4,5:1 (chữ thường) ở cả 6 theme. |
 | Dashboard | Chỉ email trong `ADMIN_EMAILS`; số liệu tổng hợp, lọc tối đa 366 ngày, không hiện nội dung tin. |
 | Bảo mật | CSRF, chặn open redirect, hạn mức tần suất, `session_version`, CSP nonce, trần request 256 KB. |
 
