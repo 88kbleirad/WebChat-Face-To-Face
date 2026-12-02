@@ -75,7 +75,7 @@ def _login(page, base: str, email: str) -> None:
 @pytest.mark.parametrize("engine", ENGINES)
 def test_search_page_with_a_full_result_page_does_not_overflow_at_320(engine, live_server):
     """`/search` có 12 kết quả (trang cao, có thanh cuộn dọc) không tràn ngang ở 320 px."""
-    an = make_user("a@example.com", "Nguyễn Văn A")
+    make_user("a@example.com", "Nguyễn Văn A")
     for index in range(12):  # đủ một trang kết quả (per_page=12) + "còn trang sau"
         make_user(f"zed{index:02d}@example.com", f"Zed Tìm {index:02d}")
     sync_api = pytest.importorskip("playwright.sync_api", exc_type=ImportError)

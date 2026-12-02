@@ -23,7 +23,7 @@ import pytest
 
 import app as webapp
 import db
-from conftest import TEST_DB, _admin_connection_scope, count_rows
+from conftest import TEST_DB, count_rows
 from test_webapp import _csrf, _json, _onboard, _post, _post_json, _signup
 
 # Lệnh bị từ chối vì thiếu quyền: 1045 (MySQL trả "Access denied" khi thử cấp quyền toàn

@@ -199,7 +199,7 @@ def test_password_change_logs_out_other_sessions(client):
 
 
 def test_stale_session_version_is_rejected(client):
-    user = make_user("an@example.com", "An")
+    make_user("an@example.com", "An")
     _login(client)
     assert client.get("/inbox").status_code == 200
 

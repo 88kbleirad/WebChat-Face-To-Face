@@ -603,7 +603,7 @@ def test_badge_clears_when_reading_from_another_tab(socket_factory):
 
 def test_friend_request_pushes_pending_badge_without_any_conversation(socket_factory):
     """Lời mời kết bạn cũng đẩy badge, dù chưa có hội thoại nào để vào room."""
-    an = make_user("a@example.com", "Nguyễn Văn A")
+    make_user("a@example.com", "Nguyễn Văn A")
     chi = make_user("c@example.com", "Lê Thị C")  # chưa kết bạn với A
     client_an = webapp.app.test_client()
     assert _login(client_an, "a@example.com").status_code == 302

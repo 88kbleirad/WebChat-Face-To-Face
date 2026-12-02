@@ -1,0 +1,19 @@
+# Cấu hình ruff cho repo. CI chạy `ruff check .` (xem .github/workflows/tests.yml).
+# Chọn bộ luật bắt LỖI THẬT (import/biến không dùng, tên chưa định nghĩa, cú pháp) thay vì đổi
+# style hàng loạt — code đang dùng dòng ~100 ký tự nên KHÔNG bật E501.
+line-length = 100
+target-version = "py313"
+exclude = [".venv", "venv", "instance", "backups", "static/socket.io.min.js", "__pycache__"]
+
+[lint]
+select = ["E4", "E7", "E9", "F", "W6"]
+
+[lint.per-file-ignores]
+# pytest: `from test_realtime_browser import live_server` rồi dùng `live_server` làm tham số của
+# test (mẫu re-export fixture) bị F811 báo nhầm là "redefinition" — không phải định nghĩa trùng.
+"tests/test_images_browser.py" = ["F811"]
+"tests/test_image_error_layout.py" = ["F811"]
+"tests/test_dashboard_chart_scroll.py" = ["F811"]
+"tests/test_small_screen_targets.py" = ["F811"]
+"tests/test_theme_contrast.py" = ["F811"]
+"tests/test_small_image_no_zoom.py" = ["F811"]

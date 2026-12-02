@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from datetime import date, datetime, time as time_of_day, timedelta
 from typing import Any, Callable, cast
 
-import mysql.connector
 import pandas as pd
 from dotenv import load_dotenv
 from mysql.connector import Error, pooling

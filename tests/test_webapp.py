@@ -8,7 +8,7 @@ import os
 import re
 
 import pytest
-from conftest import TEST_DB, count_rows, make_admin, make_user
+from conftest import count_rows, make_admin, make_user
 
 import app as webapp
 import db

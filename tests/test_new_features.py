@@ -374,7 +374,7 @@ def test_pin_api_idor_and_stranger(client):
     assert "BÍ-MẬT" not in resp.get_data(as_text=True)
 
     # người lạ: 403
-    stranger = make_user("stranger@example.com", "Người Lạ")
+    make_user("stranger@example.com", "Người Lạ")
     outsider = webapp.app.test_client()
     _login(outsider, "stranger@example.com")
     token = _csrf(outsider, "/inbox")
