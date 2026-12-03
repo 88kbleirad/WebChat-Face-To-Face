@@ -172,7 +172,7 @@ def test_upload_requires_csrf(client, upload_dir):
 def test_media_serves_only_the_two_participants_with_safe_headers(client, upload_dir):
     """A và B tải được; người lạ 404; header chặn script + không cache."""
     an, binh = _pair()
-    chi = make_user("c@example.com", "Lê Thị C")
+    make_user("c@example.com", "Lê Thị C")
     client_a = webapp.app.test_client()
     client_b = webapp.app.test_client()
     client_c = webapp.app.test_client()

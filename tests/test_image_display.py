@@ -31,7 +31,7 @@ from conftest import (
     count_rows,
     make_user,
 )
-from test_image_dims import _gif_header_only, _png_header_only, _webp_vp8x  # tệp thử header
+from test_image_dims import _png_header_only  # tệp thử header
 
 PASSWORD = "matkhau123"
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')

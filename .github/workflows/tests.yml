@@ -59,6 +59,11 @@ jobs:
           # playwright; pytest KHÔNG nằm trong requirements.txt.
           pip install -r requirements-dev.txt
 
+      # Lint trước các bước nặng (Playwright ~2 phút): lỗi thật (import/biến không dùng, tên
+      # chưa định nghĩa) làm đỏ job ngay. Cấu hình ở ruff.toml.
+      - name: Lint (ruff)
+        run: ruff check .
+
 # Tải Chromium + Firefox + WebKit + thư viện hệ thống để các test bố cục màn hẹp chạy
       # thật trên cả ba engine (nếu thiếu bước này, test tự bỏ qua và CI vẫn xanh nhưng không
       # canh). Firefox là engine lộ lỗi flex `min-width: auto` trên <textarea> (#29); lỗi

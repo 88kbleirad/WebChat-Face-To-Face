@@ -14,7 +14,6 @@ import db
 from conftest import be_friends, make_user
 from test_realtime_browser import (  # dùng lại fixture + helper đã có
     _is_poll,
-    _login,
     _open_chat,
     _wait_ready,
     browser,  # noqa: F401
