@@ -9,8 +9,9 @@ Ba tài khoản theo kế hoạch (xem ``docs/database-admin.md``):
 - ``..._migration`` — thêm ALTER/CREATE/DROP/INDEX/REFERENCES;
 - ``..._backup`` — chỉ đọc, đủ cho ``mysqldump --single-transaction --routines``.
 
-Máy chạy test chỉ có tài khoản admin không tạo được user (thiếu CREATE USER) thì test tự
-skip, kèm lý do — không đỏ giả.
+Máy chạy test thiếu client MySQL (không có `mysql` trên PATH và chưa đặt `MYSQL_DOCKER`), hoặc
+tài khoản admin không tạo được user (thiếu CREATE USER), thì test **tự skip** kèm lý do — không
+đỏ giả. Trên CI (có client) test chạy thật.
 """
 
 from __future__ import annotations
