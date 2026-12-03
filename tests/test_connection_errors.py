@@ -13,14 +13,18 @@ import pytest
 import db
 
 
-def test_wrong_port_raises_database_connection_error(monkeypatch):
+def test_wrong_port_raises_database_connection_error(monkeypatch, caplog):
     monkeypatch.setenv("DB_PORT", "3999")
-    with pytest.raises(db.DatabaseConnectionError) as excinfo:
-        db.get_connection()
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        with pytest.raises(db.DatabaseConnectionError) as excinfo:
+            db.get_connection()
     msg = str(excinfo.value)
     assert "bật MySQL" in msg
     assert "XAMPP" in msg
-    assert "3999" in msg  # hiển thị cổng đang thử
+    assert "DB_HOST/DB_PORT" in msg
+    assert "3999" not in msg  # KHÔNG lộ host/port cho người dùng
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "3999" in logged  # chi tiết nằm ở log server
 
 
 def test_wrong_password_raises_friendly_error(monkeypatch):
@@ -34,14 +38,17 @@ def test_wrong_password_raises_friendly_error(monkeypatch):
     assert "sai-mat-khau-123" not in msg  # KHÔNG lộ password
 
 
-def test_nonexistent_database_raises_friendly_error(monkeypatch):
+def test_nonexistent_database_raises_friendly_error(monkeypatch, caplog):
     monkeypatch.setenv("DB_NAME", "db_khong_ton_tai_xyz")
-    with pytest.raises(db.DatabaseConnectionError) as excinfo:
-        db.get_connection()
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        with pytest.raises(db.DatabaseConnectionError) as excinfo:
+            db.get_connection()
     msg = str(excinfo.value)
     assert "Không tìm thấy database" in msg
-    assert "db_khong_ton_tai_xyz" in msg
+    assert "db_khong_ton_tai_xyz" not in msg  # tên DB là chi tiết hạ tầng
     assert "schema.sql" in msg
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "db_khong_ton_tai_xyz" in logged
 
 
 def test_connection_error_message_never_contains_password_secrets(monkeypatch):
@@ -117,3 +124,62 @@ def test_complete_environment_logs_no_warning(monkeypatch, caplog):
         "database": "webchat_db",
     }
     assert caplog.records == []
+
+
+def test_user_facing_message_never_leaks_connection_details(caplog):
+    """Thông báo cho người dùng không chứa user/host/port/tên DB; chi tiết chỉ vào log."""
+    config = {"host": "db-noi-bo.bi-mat", "port": 3307, "user": "nguoi-dung-bi-mat",
+              "password": "khong-bao-gio-lo", "database": "db-bi-mat"}
+
+    class LoiGia:
+        errno = 1045
+
+    msg = db._friendly_message(LoiGia(), config)
+    for secret in ("nguoi-dung-bi-mat", "db-noi-bo.bi-mat", "3307", "db-bi-mat",
+                   "khong-bao-gio-lo"):
+        assert secret not in msg, f"lộ {secret!r} trong thông báo cho người dùng"
+
+    LoiGia.errno = 1049
+    msg = db._friendly_message(LoiGia(), config)
+    assert "db-bi-mat" not in msg
+
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        db._log_connection_error(LoiGia(), config)
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    for detail in ("nguoi-dung-bi-mat", "db-noi-bo.bi-mat", "3307", "db-bi-mat"):
+        assert detail in logged, f"thiếu {detail!r} trong log server"
+    assert "khong-bao-gio-lo" not in logged  # mật khẩu không bao giờ được log
+
+
+def test_503_page_and_api_do_not_leak_connection_details(monkeypatch, caplog):
+    """Trang 503 và JSON 503 (đã đăng nhập) chỉ nêu gợi ý; chi tiết ở log server."""
+    import app as webapp
+    from flask import Flask
+    from flask.sessions import SecureCookieSessionInterface
+
+    monkeypatch.setenv("DB_PORT", "3999")
+    monkeypatch.setenv("DB_USER", "nguoi-dung-bi-mat")
+    monkeypatch.setenv("DB_NAME", "db-bi-mat")
+    monkeypatch.setenv("DB_PASSWORD", "mat-khau-bi-mat")
+
+    webapp.app.config["TESTING"] = True
+    ky_tam = Flask("ky-tam")
+    ky_tam.secret_key = webapp.app.secret_key
+    cookie = SecureCookieSessionInterface().get_signing_serializer(ky_tam).dumps(
+        {"user_id": 1, "sv": 0}
+    )
+    client = webapp.app.test_client()
+    client.set_cookie("session", cookie, domain="localhost")
+
+    with caplog.at_level(logging.WARNING, logger="webchat.db"):
+        page = client.get("/")
+        api = client.get("/api/messages/1")
+
+    assert page.status_code == 503, page.status_code
+    assert api.status_code == 503, api.status_code
+    body = page.get_data(as_text=True) + api.get_data(as_text=True)
+    for secret in ("3999", "nguoi-dung-bi-mat", "db-bi-mat", "mat-khau-bi-mat"):
+        assert secret not in body, f"lộ {secret!r} ra phản hồi cho người dùng"
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "3999" in logged and "nguoi-dung-bi-mat" in logged
+    assert "mat-khau-bi-mat" not in logged

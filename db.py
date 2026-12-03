@@ -204,20 +204,35 @@ def _db_config() -> dict[str, Any]:
 
 
 def _friendly_message(error: Error, config: dict[str, Any]) -> str:
-    """Dịch lỗi MySQL sang thông báo tiếng Việt dễ hiểu (không lộ mật khẩu)."""
+    """Thông báo cho NGƯỜI DÙNG cuối — không chứa tài khoản/host/port/tên database.
+
+    Trang 503 và JSON của ``/api/*`` hiển thị đúng chuỗi này, nên mọi chi tiết kết nối
+    (``errno``, host, port, user, database) phải nằm ở log của server — xem
+    :func:`_log_connection_error`. Chỉ giữ lại gợi ý sửa mà người vận hành cần.
+    """
     if error.errno == 1049:  # ER_BAD_DB_ERROR
         return (
-            f"Không tìm thấy database '{config['database']}'. "
-            "Hãy import schema.sql trước (phpMyAdmin → Import, hoặc: mysql -u root < schema.sql)."
+            "Không tìm thấy database đã cấu hình. Hãy import schema.sql trước "
+            "(phpMyAdmin → Import, hoặc: mysql -u root < schema.sql)."
         )
     if error.errno == 1045:  # ER_ACCESS_DENIED_ERROR
-        return (
-            "Sai tài khoản hoặc mật khẩu MySQL. "
-            f"Kiểm tra DB_USER/DB_PASSWORD trong .env (đang dùng user '{config['user']}')."
-        )
+        return "Sai tài khoản hoặc mật khẩu MySQL. Kiểm tra DB_USER/DB_PASSWORD trong .env."
     return (
-        "Không thể kết nối MySQL. Hãy bật MySQL trong XAMPP "
-        f"(đang thử {config['host']}:{config['port']})."
+        "Không thể kết nối MySQL. Hãy bật MySQL trong XAMPP và kiểm tra DB_HOST/DB_PORT "
+        "trong .env."
+    )
+
+
+def _log_connection_error(error: Error, config: dict[str, Any]) -> None:
+    """Ghi **chi tiết** kết nối thất bại vào log server (người dùng không thấy)."""
+    LOGGER.warning(
+        "Không kết nối được MySQL %s:%s (user=%s, database=%s): [%s] %s",
+        config["host"],
+        config["port"],
+        config["user"],
+        config["database"],
+        getattr(error, "errno", "?"),
+        error,
     )
 
 
@@ -235,6 +250,7 @@ def get_connection() -> MySQLConnectionAbstract:
     try:
         pool = _get_pool(config)
     except Error as e:
+        _log_connection_error(e, config)
         raise DatabaseConnectionError(_friendly_message(e, config)) from e
 
     for attempt in range(POOL_WAIT_ATTEMPTS):
@@ -245,6 +261,7 @@ def get_connection() -> MySQLConnectionAbstract:
                 break
             time.sleep(POOL_WAIT_SECONDS)
         except Error as e:
+            _log_connection_error(e, config)
             raise DatabaseConnectionError(_friendly_message(e, config)) from e
 
     raise DatabaseConnectionError(
