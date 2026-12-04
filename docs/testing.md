@@ -15,6 +15,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 
 | File | Canh gì |
 |---|---|
+| `test_acceptance_walk_mobile.py` | Đi hết bốn mục acceptance trên khung nhìn điện thoại thật 412×915 (Chromium, `is_mobile` + `has_touch`, dpr=1): B gửi lời mời → A bấm **Chấp nhận** trên `/notifications` (hai phía đều thấy hệ quả, `/friends` có tên, người gửi được báo) → nhận tin của người kia **không kèm request poll nào** và nhanh hơn nhịp poll 2 s → trả lời bằng chữ rồi gửi ảnh 320×240 (giữ tỉ lệ, ≤ 400×300, không tràn 412 px) → thả cảm xúc, ghim tin, đổi theme (B thấy cảm xúc + ghim realtime); cảnh báo đỏ: bỏ `stopPolling()` ở nhánh `ready`, bỏ phát `message:new`, hay `set_pinned` không ghi gì đều làm test đỏ |
 | `test_app_config.py` | Cấu hình bảo mật: khoá phiên, chế độ debug, cookie, giới hạn thân request |
 | `test_backup_restore.py` | Backup/restore thật: strict attachment, kiểm mọi hàng, size mismatch, SHA-256 phát hiện đổi bytes cùng kích thước, ảnh legacy cảnh báo fallback, quyền backup và chốt production |
 | `test_chat_features.py` | Chat: đã đọc/chưa đọc, hộp thư, đang nhập, trả lời, sửa |
@@ -65,6 +66,13 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_webapp.py` | Đầu-cuối qua Flask test_client: đăng ký → onboarding → lời mời → chat (trả lời, sửa, thu hồi, tìm kiếm, phân trang) → huy hiệu hộp thư → huỷ kết bạn → đổi mật khẩu; thân JSON không phải object ⇒ `400` (không `500`) ở gửi, sửa và cảm xúc |
 
 `test_db.py` (gốc repo) là script smoke chạy tay, không phải một phần của `pytest -q`.
+
+**Chưa có test nào canh khác biệt của Chrome 75** (máy thật trong lab là Android-x86 9.0-r2 +
+Chrome/75): bộ test trình duyệt chạy trên Chromium/Firefox/WebKit hiện đại, nơi `min()` trong CSS,
+`gap` cho flex, `inset`, `:focus-visible` và `overflow-wrap: anywhere` đều đã có. Đo trên Chrome 75
+(2026-12-03) cho thấy `min()` (`grid-template-columns`, `max-width` của bong bóng tin), `gap` của
+`display: flex`, `inset` của `.lightbox` và `:focus-visible` đều **bị bỏ qua** (flex `gap` có dấu
+hiệu đo được: hai nút dính nhau), nên đây là khoảng trống đã biết của bộ test.
 
 Upload SHA-256 được đối chiếu với lệnh `sha256sum` của tệp thực tế trong
 `test_image_display.py::test_upload_persists_sha256_of_stored_file`.
