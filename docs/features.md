@@ -1,7 +1,8 @@
 # Tính năng — bảng chi tiết
 
-Bản đầy đủ của bảng ở [README](../README.md) (bảng ở README chỉ giữ một câu mỗi nhóm). Sửa lệch so
-với code: mục “Ghim tin” dùng WebSocket (poll là dự phòng), “Ảnh” có từ bản upload ảnh.
+Bản đầy đủ của bảng ở [README](../README.md) (mục “Tính năng” ở README chỉ giữ một dòng mỗi nhóm).
+Sửa lệch so
+với code: “Ghim tin” dùng WebSocket (poll là dự phòng), “Ảnh” có từ bản upload ảnh.
 
 | Nhóm | Nội dung |
 |---|---|
