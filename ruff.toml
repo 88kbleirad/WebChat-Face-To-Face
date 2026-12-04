@@ -11,6 +11,7 @@ select = ["E4", "E7", "E9", "F", "W6"]
 [lint.per-file-ignores]
 # pytest: `from test_realtime_browser import live_server` rồi dùng `live_server` làm tham số của
 # test (mẫu re-export fixture) bị F811 báo nhầm là "redefinition" — không phải định nghĩa trùng.
+"tests/test_acceptance_walk_mobile.py" = ["F811"]
 "tests/test_images_browser.py" = ["F811"]
 "tests/test_image_error_layout.py" = ["F811"]
 "tests/test_dashboard_chart_scroll.py" = ["F811"]
