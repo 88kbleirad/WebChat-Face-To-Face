@@ -444,16 +444,27 @@ def test_restore_refuses_to_overwrite_without_confirmation(tmp_path, sample):
 
 
 def test_restore_never_touches_production_db_without_flag(tmp_path, sample):
-    """``--into webchat_db`` (DB thật) bị từ chối khi thiếu ``--yes-production``."""
+    """``--into <PRODUCTION_DB>`` bị từ chối khi thiếu ``--yes-production``; không tạo DB đích.
+
+    Test dùng tên production **riêng** (đổi qua ``PRODUCTION_DB``) nên không đọc/ghi
+    ``webchat_db`` và đạt cả khi database thật có mặt hay không.
+    """
     _requires_client()
-    env = _env(tmp_path)
-    assert _run(BACKUP, env).returncode == 0
-    dump = next((tmp_path / "backups").glob("*.sql.gz"))
+    production = f"webchat_restore_check_{secrets.token_hex(4)}"
+    env = _env(tmp_path, PRODUCTION_DB=production)
+    try:
+        assert _run(BACKUP, env).returncode == 0
+        dump = next((tmp_path / "backups").glob("*.sql.gz"))
 
-    refused = _run(RESTORE, env, "--from", str(dump), "--into", "webchat_db")
-    assert refused.returncode != 0
-    assert "production" in (refused.stdout + refused.stderr).lower()
+        refused = _run(RESTORE, env, "--from", str(dump), "--into", production)
+        assert refused.returncode == 3, refused.stdout + refused.stderr
+        assert "production" in (refused.stdout + refused.stderr).lower()
 
-    with _admin_connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute("SHOW DATABASES LIKE 'webchat_db'")
-        assert cursor.fetchall() == [], "không được tạo/ghi vào webchat_db"
+        with _admin_connection_scope() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s",
+                (production,),
+            )
+            assert cursor.fetchall() == [], "không được tạo DB production đích"
+    finally:
+        _drop_database(production)
