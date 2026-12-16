@@ -903,7 +903,7 @@ th { color: var(--muted); font-weight: 600; }
 
 @media (max-width: 760px) {
   .has-user .topbar {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: var(--space-3);
     padding: 6px 10px;
   }
