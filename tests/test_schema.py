@@ -136,7 +136,9 @@ def test_messages_columns_types():
         "sender_id",
         "body",
         "reply_to_id",
+        "client_op_id",
         "created_at",
+        "delivered_at",
         "edited_at",
         "deleted_at",
         "pinned_at",
@@ -148,6 +150,12 @@ def test_messages_columns_types():
     assert cols["deleted_at"]["nullable"] == "YES"
     assert cols["pinned_at"]["type"] == "datetime"
     assert cols["pinned_at"]["nullable"] == "YES"
+    # Phase 2: mã thao tác (chống gửi trùng) + mốc người nhận đã nhận. Cả hai nullable để
+    # tin cũ và client cũ không bị ảnh hưởng.
+    assert cols["client_op_id"]["type"] == "varchar(64)"
+    assert cols["client_op_id"]["nullable"] == "YES"
+    assert cols["delivered_at"]["type"] == "datetime"
+    assert cols["delivered_at"]["nullable"] == "YES"
 
 
 def test_chat_states_columns_types():

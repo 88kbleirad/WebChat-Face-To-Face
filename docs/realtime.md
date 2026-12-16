@@ -17,12 +17,13 @@ Mỗi sự kiện một object JSON, cùng quy tắc kiểm tra kiểu như API 
 | Sự kiện | Payload | Ghi chú |
 |---|---|---|
 | `join` | `{peer_id}` | vào room của hội thoại; chỉ khi hai người đang là bạn bè |
-| `send` | `{peer_id, body, reply_to?}` | giống `POST /api/messages/<peer>` |
+| `send` | `{peer_id, body, reply_to?, client_op_id?}` | giống `POST /api/messages/<peer>`; gửi lại cùng `client_op_id` chỉ tạo một tin |
 | `edit` | `{peer_id, message_id, body}` | giống `PATCH` |
 | `recall` | `{peer_id, message_id}` | giống `DELETE` |
 | `react` | `{peer_id, message_id, emoji\|null}` | `null`/`""` là bỏ cảm xúc |
 | `pin` | `{peer_id, message_id, pinned}` | `pinned` phải là true/false |
 | `read` | `{peer_id}` | mốc “đã xem” |
+| `delivered` | `{peer_id, message_id}` | người **nhận** xác nhận đã nhận tin; ghi `messages.delivered_at` một lần |
 | `typing` | `{peer_id}` | tín hiệu “đang nhập” (client tự hạn 3 giây/lần) |
 | `presence` | `{}` | nhịp tim “đang hoạt động” |
 
@@ -33,24 +34,37 @@ Mỗi sự kiện một object JSON, cùng quy tắc kiểm tra kiểu như API 
 (`{user_id, last_read_id}`), `typing` (`{user_id, typing}`), `presence` (`{user_id, online}`),
 `conversation:closed` (`{reason: "blocked"}` khi bị chặn giữa chừng), `badge`
 (`{pending?}`/`{unread?}` — chỉ trường vừa đổi; xem mục huy hiệu bên dưới), `error`
-(`{event, error, retry?}` — payload sai/hết hạn mức thì chỉ trả lỗi, **không** ngắt kết nối).
+(`{event, error, retry?}` — payload sai/hết hạn mức thì chỉ trả lỗi, **không** ngắt kết nối),
+`message:delivered` (`{message}` — người nhận vừa ack, nên `message.delivered = true`).
+
+### Bốn trạng thái của một tin (theo bằng chứng, không suy đoán)
+
+| Trạng thái | Nghĩa | Bằng chứng |
+|---|---|---|
+| `pending` | client đã vẽ bong bóng tạm, server **chưa** xác nhận | bong bóng `.msg.pending` không có `data-id` |
+| `sent` | server đã COMMIT một dòng trong `messages` | phản hồi có `message.id` (hoặc tin tới qua `message:new`) |
+| `delivered` | máy người nhận đã xử lý tin và ack | `messages.delivered_at IS NOT NULL` |
+| `read` | người nhận đã đọc tới tin đó | `chat_states.last_read_message_id >= messages.id` |
+
+`failed` là trạng thái **chỉ có ở client**: phản hồi lỗi/timeout sau khi đã thử. Nó không chứng minh
+server chưa ghi — vì vậy lần "Thử lại" **phải** dùng lại đúng `client_op_id`, nếu không sẽ nhân đôi.
 
 ## Huy hiệu trên thanh điều hướng
 
-Huy hiệu (lời mời kết bạn + tin chưa đọc) đi qua đúng socket đó: khi một
-tin được gửi tới bạn, khi bạn đọc ở một tab khác, khi có lời mời kết bạn hoặc bạn chặn/bỏ chặn ai,
-server phát `badge` cho **mọi tab** của bạn (`realtime.broadcast_badge` → `_emit_to_user`), nên huy
-hiệu đổi ngay thay vì chờ nhịp HTTP. Trang chat dùng socket sẵn có của nó; các trang khác mở một
-socket nhỏ trong `templates/base.html` (bỏ qua khi đã ở trang chat). Nhịp `GET
-/api/notifications/count` mỗi 10 giây trong `static/app.js` vẫn giữ: mất sự kiện hay không mở được
-socket thì huy hiệu vẫn đúng sau tối đa 10 giây.
+Huy hiệu (lời mời kết bạn + tin chưa đọc) đi qua đúng socket đó: khi một tin được gửi tới bạn, khi
+bạn đọc ở một tab khác, khi có lời mời kết bạn hoặc bạn chặn/bỏ chặn ai, server phát `badge` cho
+**mọi tab** của bạn (`services.events.broadcast_badge` → `_emit_to_user`), nên huy hiệu đổi ngay thay
+vì chờ nhịp HTTP. Trang chat dùng socket sẵn có của nó; các trang khác mở một socket nhỏ trong
+`templates/base.html` (bỏ qua khi đã ở trang chat). Nhịp `GET /api/notifications/count` mỗi 10 giây
+trong `static/app.js` vẫn giữ: mất sự kiện hay không mở được socket thì huy hiệu vẫn đúng sau tối đa
+10 giây.
 
 ## Dùng chung hàm dịch vụ với HTTP
 
-Mọi sự kiện ghi gọi **đúng hàm dịch vụ** mà route HTTP dùng (`app._api_*`), nên quyền, kiểm tra kiểu,
-hạn mức và thông báo lỗi giống hệt HTTP; phần phát sự kiện cũng nằm trong đó nên gửi bằng HTTP hay
-bằng socket thì hai bên đều nhận như nhau. Thân sự kiện bị chặn ở 256 KB (bằng `MAX_CONTENT_LENGTH`)
-và mỗi người có hạn mức riêng `socket:<user_id>` 240 sự kiện/phút.
+Mọi sự kiện ghi gọi **đúng hàm dịch vụ** mà route HTTP dùng (`services.messaging._api_*`), nên quyền,
+kiểm tra kiểu, hạn mức và thông báo lỗi giống hệt HTTP; phần phát sự kiện cũng nằm trong đó nên gửi
+bằng HTTP hay bằng socket thì hai bên đều nhận như nhau. Thân sự kiện bị chặn ở 256 KB (bằng
+`MAX_CONTENT_LENGTH`) và mỗi người có hạn mức riêng `socket:<user_id>` 240 sự kiện/phút.
 
 **Ghi tin vẫn đi qua HTTP JSON** (`POST/PATCH/DELETE` giữ CSRF và kiểm tra như cũ); WebSocket lo phần
 nhận tức thì và các tín hiệu. Vì vậy trang chat vẫn chạy đủ chức năng khi socket không mở được —

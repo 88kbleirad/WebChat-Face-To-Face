@@ -23,6 +23,7 @@ import pytest
 from PIL import Image
 
 import app as webapp
+from services import media
 from conftest import (
     REPO_ROOT,
     TEST_DB,
@@ -178,12 +179,12 @@ def _set_dimensions(message_id: int, width, height) -> None:
     ],
 )
 def test_fit_within_keeps_ratio_never_upscales(size, expected):
-    assert webapp._fit_within(*size) == expected
+    assert media._fit_within(*size) == expected
 
 
 def test_fit_within_respects_other_frame():
     """Khung khác (ví dụ đặt qua tham số) cũng đúng công thức."""
-    assert webapp._fit_within(1000, 1000, max_width=100, max_height=50) == (50, 50)
+    assert media._fit_within(1000, 1000, max_width=100, max_height=50) == (50, 50)
 
 
 # --- 2. upload: kích thước + xoay + ảnh động + trần điểm ảnh -----------------------------

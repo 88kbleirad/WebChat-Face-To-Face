@@ -20,6 +20,7 @@ from werkzeug.security import generate_password_hash
 
 import app as webapp
 import db
+from services import messaging
 
 PASSWORD = "matkhau123"
 ORIGIN = "http://localhost"  # origin mà Flask test_client dùng
@@ -416,7 +417,8 @@ def test_reaction_outside_allowlist_is_rejected(socket_factory):
 def test_socket_and_http_share_rate_limit(socket_factory, monkeypatch):
     """Đổi kênh không nhân đôi hạn mức: socket và HTTP dùng chung bộ đếm."""
     an, binh = _pair()
-    monkeypatch.setattr(webapp, "SEND_LIMIT", 2)
+    # Ngưỡng gửi tin nằm ở services.messaging — cùng bộ đếm cho cả hai kênh.
+    monkeypatch.setattr(messaging, "SEND_LIMIT", 2)
     client_a = webapp.app.test_client()
     assert _login(client_a, "a@example.com").status_code == 302
     sock_a = socket_factory(client_a)
@@ -484,7 +486,7 @@ def test_logout_kills_open_socket(socket_factory):
     """
     an, binh = _pair()
     client_a, client_b, sock_a, sock_b = _logged_pair(socket_factory, an, binh)
-    import realtime  # noqa: PLC0415 — chỉ tồn tại sau khi bật WebSocket
+    from services import events  # noqa: PLC0415 — sổ kết nối socket nằm ở đây
 
     assert _sent_via_http(client_b, an["id"], "trước khi đăng xuất").status_code == 201
     assert _last(sock_a, "message:new")["message"]["body"] == "trước khi đăng xuất"
@@ -493,7 +495,7 @@ def test_logout_kills_open_socket(socket_factory):
     assert resp.status_code == 302
 
     # Server đã bỏ socket khỏi sổ và khỏi mọi room: đây là phần có thẩm quyền.
-    assert realtime._rooms_of_user(an["id"]) == set()
+    assert events.rooms_of_user(an["id"]) == set()
     # Transport bị server đóng theo -> client biết và không gửi được gì nữa.
     assert sock_a.is_connected() is False
     with pytest.raises(RuntimeError):
@@ -514,7 +516,7 @@ def test_password_change_kills_open_socket(socket_factory):
     """
     an, binh = _pair()
     client_a, _client_b, sock_a, sock_b = _logged_pair(socket_factory, an, binh)
-    import realtime  # noqa: PLC0415 — chỉ tồn tại sau khi bật WebSocket
+    from services import events  # noqa: PLC0415 — sổ kết nối socket nằm ở đây
 
     resp = client_a.post(
         "/password",
@@ -527,7 +529,7 @@ def test_password_change_kills_open_socket(socket_factory):
     )
     assert resp.status_code == 302
 
-    assert realtime._rooms_of_user(an["id"]) == set()
+    assert events.rooms_of_user(an["id"]) == set()
     assert sock_a.is_connected() is False
     with pytest.raises(RuntimeError):
         sock_a.emit("typing", {"peer_id": binh["id"]})

@@ -10,7 +10,11 @@
 - `friend_requests` — một dòng cho mỗi cặp (`UNIQUE(sender_id, recipient_id)`), `status` ENUM, hai id đều là khoá ngoại.
 - `messages` — `user_a_id < user_b_id` (CHECK) nên mỗi cặp luôn dùng chung một cuộc trò chuyện,
   `reply_to_id` là khoá ngoại trỏ về chính bảng, `edited_at`, `deleted_at` (xoá mềm),
-  `pinned_at` (NULL = chưa ghim; thu hồi tin thì đặt lại NULL).
+  `pinned_at` (NULL = chưa ghim; thu hồi tin thì đặt lại NULL),
+  `client_op_id` (mã thao tác do client sinh, `NULL` = client không gửi mã; khoá duy nhất
+  `UNIQUE(sender_id, client_op_id)` nên **gửi lại cùng mã chỉ tạo một tin**, kể cả khi hai lần gửi
+  chạy song song), `delivered_at` (`NULL` = **chưa có bằng chứng** người nhận đã nhận tin; chỉ được
+  ghi khi người nhận ack qua socket `delivered`).
 - `message_attachments` — **một ảnh cho mỗi tin**: `message_id` là khoá chính **và** khoá ngoại trỏ
   `messages` (`ON DELETE CASCADE`), `storage_name` (tên file do server sinh), `mime`, `byte_size`,
   `width`/`height` (kích thước ảnh **sau khi áp EXIF Orientation**; `NULL` = chưa đo — điền bằng
@@ -49,8 +53,9 @@ trong `migrations/` thay vì xoá dữ liệu:
 | `004_message_attachments.sql` | bảng `message_attachments` (ảnh chat) — không sửa cột/bảng cũ |
 | `005_message_attachment_dimensions.sql` | `message_attachments.width/height` (kích thước ảnh để chừa chỗ khi hiển thị) |
 | `006_message_attachment_sha256.sql` | `message_attachments.sha256` (SHA-256, nullable cho ảnh cũ) |
+| `007_message_op_id_delivery.sql` | `messages.client_op_id` + `messages.delivered_at` + khoá duy nhất `uq_messages_op` |
 
-Thứ tự chạy 001 → 006. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
+Thứ tự chạy 001 → 007. Mỗi file **idempotent**: chạy hai lần không lỗi và không đổi gì thêm
 (MariaDB có `ADD COLUMN IF NOT EXISTS`, MySQL 8 thì không, nên cột được kiểm qua `information_schema`
 rồi `PREPARE`/`EXECUTE`; bảng dùng `CREATE TABLE IF NOT EXISTS`).
 
@@ -66,4 +71,22 @@ Migration `006` chỉ thêm cột, không băm ảnh cũ. Chạy `python scripts
 thì giữ `NULL` và báo cáo. Backfill tin cậy nội dung hiện tại, không chứng minh ảnh chưa hỏng từ
 trước đó; dump trước 006 vẫn fallback kích thước khi restore. Xem [database-admin.md](database-admin.md).
 
-Kiểm thử lược đồ/migration: [testing.md](testing.md) (`tests/test_schema.py`, `tests/test_migration.py`).
+Migration `007` chỉ thêm cột/khoá, **không đổi dữ liệu tin nhắn cũ**: tin cũ có `client_op_id = NULL`
+(nhiều `NULL` không đụng khoá duy nhất) và `delivered_at = NULL` (không tuyên bố "đã nhận" cho tin
+cũ). Không cần backfill. Client cũ không gửi `client_op_id` vẫn chạy y như trước.
+
+**Rollback migration 007** (chạy tay, cùng lúc với việc quay lui code — các câu SQL đọc tin đều nhắc
+tên hai cột nên schema và code phải đi cùng nhau):
+
+```sql
+ALTER TABLE messages DROP INDEX uq_messages_op;
+ALTER TABLE messages DROP COLUMN client_op_id;
+ALTER TABLE messages DROP COLUMN delivered_at;
+```
+
+Rollback **không mất tin nhắn**; chỉ mất mã thao tác và mốc "đã nhận". Sau rollback, gửi lại một
+request đã commit sẽ tạo tin thứ hai (hành vi trước Phase 2) — đây là lý do rollback phải đi kèm
+quay lui code client.
+
+Kiểm thử lược đồ/migration: [testing.md](testing.md) (`tests/test_schema.py`, `tests/test_migration.py`,
+`tests/test_message_idempotency.py::test_migration_007_is_idempotent_and_reversible`).

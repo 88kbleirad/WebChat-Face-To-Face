@@ -735,6 +735,12 @@ th { color: var(--muted); font-weight: 600; }
 /* 11 px + opacity .8 làm chữ xuống dưới 4.5:1 (nhất là khi lồng trong .msg-me .meta .9); giữ
    cỡ nhỏ để phân biệt, bỏ alpha. */
 .edited-mark, .seen-mark { font-size: 11px; }
+/* Tin chưa được server xác nhận (chat.html): bong bóng tạm không có data-id */
+.state-mark, .delivered-mark { font-size: 11px; }
+.msg.pending { opacity: .6; }
+.msg.failed { outline: 1px dashed var(--error); }
+.msg.failed .state-mark { color: var(--error); }
+.msg .act-retry { margin-left: .4rem; }
 
 /* Thanh "Đã ghim" (chat.html dựng bằng textContent): min-height 28px cho mục ghim để
    bấm/chạm được trên điện thoại — cùng chuẩn với .reaction-chip (WCAG 2.5.8).

@@ -24,7 +24,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from mysql.connector import Error, pooling
 from mysql.connector.abstracts import MySQLConnectionAbstract
-from mysql.connector.errors import PoolError
+from mysql.connector.errors import IntegrityError, PoolError
 
 load_dotenv()
 
@@ -1163,17 +1163,108 @@ def get_blocked_users(user_id: int) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 # Tin nhắn
 # --------------------------------------------------------------------------- #
+#: Mã thao tác do client sinh (idempotency key): chữ/số, gạch dưới, gạch ngang.
+_OP_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")
+
+#: MySQL: lỗi chèn trùng khoá duy nhất — ở đây là ``uq_messages_op``.
+ER_DUP_ENTRY = 1062
+
+
+class OperationConflictError(ValueError):
+    """``client_op_id`` đã gắn với một thao tác KHÁC nội dung (route trả 409)."""
+
+
+def check_client_op_id(value: Any) -> str | None:
+    """Kiểm tra mã thao tác của client (``None`` = client không gửi mã, như bản cũ).
+
+    Raises:
+        ValueError: Không phải chuỗi 8-64 ký tự ``A-Za-z0-9_-``.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or _OP_ID_PATTERN.fullmatch(value) is None:
+        raise ValueError("client_op_id phải là 8-64 ký tự A-Z, a-z, 0-9, '_' hoặc '-'.")
+    return value
+
+
+def _message_by_op_id(sender_id: int, client_op_id: str) -> dict[str, Any] | None:
+    """Dòng đã tạo trước đó cho cùng ``(sender_id, client_op_id)`` (kèm đính kèm)."""
+    with connection_scope() as conn, conn.cursor(dictionary=True) as cursor:
+        cursor.execute(
+            """
+            SELECT m.id, m.user_a_id, m.user_b_id, m.sender_id, m.body, m.reply_to_id,
+                   a.message_id AS attachment_id, a.sha256 AS attachment_sha256
+              FROM messages m
+              LEFT JOIN message_attachments a ON a.message_id = m.id
+             WHERE m.sender_id = %s AND m.client_op_id = %s
+            """,
+            (sender_id, client_op_id),
+        )
+        row = cursor.fetchone()
+    return cast("dict[str, Any] | None", row)
+
+
+def _resolve_duplicate_op(
+    exc: IntegrityError | None,
+    sender_id: int,
+    client_op_id: str | None,
+    *,
+    kind: str,
+    body: str,
+    reply_to_id: int | None,
+    recipient_id: int,
+    sha256: str | None = None,
+) -> int:
+    """Gửi LẠI cùng mã thao tác: trả về tin đã có, hoặc ném lỗi xung đột nội dung.
+
+    Đây là chốt chặn thứ hai sau ràng buộc ``uq_messages_op``: hai lần gửi chạy song song
+    thì một lần chèn thắng, lần kia nhận errno 1062, đi vào đây và **đọc lại** dòng của
+    người thắng — nên không bao giờ có hai dòng cho cùng một thao tác.
+
+    Raises:
+        IntegrityError: Trùng khoá nhưng không phải ``uq_messages_op`` (lỗi thật).
+        OperationConflictError: Cùng mã nhưng nội dung/người nhận/đính kèm khác.
+    """
+    if exc is None:
+        raise RuntimeError("Không có lỗi trùng khoá để xử lý.")
+    if client_op_id is None or getattr(exc, "errno", None) != ER_DUP_ENTRY:
+        raise exc
+    existing = _message_by_op_id(sender_id, client_op_id)
+    if existing is None:
+        raise exc
+    same_kind = (existing.get("attachment_id") is not None) == (kind == "image")
+    same_reply = (existing.get("reply_to_id") or None) == reply_to_id
+    same_pair = recipient_id in (existing["user_a_id"], existing["user_b_id"])
+    if kind == "image":
+        same_body = existing.get("body") == ""
+        same_content = existing.get("attachment_sha256") == sha256
+    else:
+        same_body = existing.get("body") == body
+        same_content = True
+    if not (same_kind and same_reply and same_pair and same_body and same_content):
+        raise OperationConflictError(
+            "Mã thao tác này đã được dùng cho một tin khác. Hãy tải lại trang rồi gửi lại."
+        )
+    return int(existing["id"])
+
+
 def send_message(
     sender_id: int,
     recipient_id: int,
     body: str,
     reply_to_id: int | None = None,
+    client_op_id: str | None = None,
 ) -> int:
     """Gửi tin nhắn (có thể trả lời một tin trước), trả về id vừa tạo.
+
+    ``client_op_id`` là mã thao tác do client sinh: gửi lại **cùng mã** (kể cả khi phản hồi
+    bị mất) chỉ tạo MỘT dòng. Ràng buộc ``uq_messages_op`` trong DB là chốt chặn cuối nên
+    hai lần gửi chạy song song cũng không nhân đôi.
 
     Raises:
         ValueError: Nội dung rỗng/quá dài, gửi cho chính mình, người nhận không tồn tại,
             hoặc tin được trả lời không nằm trong chính hội thoại này.
+        OperationConflictError: ``client_op_id`` đã gắn với một thao tác khác nội dung.
     """
     sender_id = _check_positive_int(sender_id, "sender_id")
     recipient_id = _check_positive_int(recipient_id, "recipient_id")
@@ -1185,38 +1276,37 @@ def send_message(
     if reply_to_id is not None:
         reply_to_id = _check_positive_int(reply_to_id, "reply_to_id")
 
+    client_op_id = check_client_op_id(client_op_id)
     user_a_id, user_b_id = sorted((sender_id, recipient_id))
-    with connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
-        if cursor.fetchone() is None:
-            raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
-
-        if reply_to_id is not None:
-            cursor.execute(
-                "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
-                (reply_to_id, user_a_id, user_b_id),
-            )
+    try:
+        with connection_scope() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
             if cursor.fetchone() is None:
-                raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
+                raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
 
-        if reply_to_id is None:
+            if reply_to_id is not None:
+                cursor.execute(
+                    "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
+                    (reply_to_id, user_a_id, user_b_id),
+                )
+                if cursor.fetchone() is None:
+                    raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
+
             cursor.execute(
                 """
-                INSERT INTO messages (user_a_id, user_b_id, sender_id, body)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO messages
+                    (user_a_id, user_b_id, sender_id, body, reply_to_id, client_op_id)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
-                (user_a_id, user_b_id, sender_id, body),
+                (user_a_id, user_b_id, sender_id, body, reply_to_id, client_op_id),
             )
-        else:
-            cursor.execute(
-                """
-                INSERT INTO messages (user_a_id, user_b_id, sender_id, body, reply_to_id)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (user_a_id, user_b_id, sender_id, body, reply_to_id),
-            )
-        conn.commit()
-        return int(cursor.lastrowid or 0)
+            conn.commit()
+            return int(cursor.lastrowid or 0)
+    except IntegrityError as exc:  # gửi lại (hoặc đua) cùng mã thao tác
+        return _resolve_duplicate_op(
+            exc, sender_id, client_op_id, kind="text", body=body,
+            reply_to_id=reply_to_id, recipient_id=recipient_id,
+        )
 
 
 def send_image_message(
@@ -1229,6 +1319,7 @@ def send_image_message(
     width: int | None = None,
     height: int | None = None,
     sha256: str | None = None,
+    client_op_id: str | None = None,
 ) -> int:
     """Ghi một tin **chỉ có ảnh** (``body = ''``) + dòng ``message_attachments``.
 
@@ -1265,34 +1356,66 @@ def send_image_message(
     if reply_to_id is not None:
         reply_to_id = _check_positive_int(reply_to_id, "reply_to_id")
 
+    client_op_id = check_client_op_id(client_op_id)
     user_a_id, user_b_id = sorted((sender_id, recipient_id))
-    with connection_scope() as conn, conn.cursor() as cursor:
-        cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
-        if cursor.fetchone() is None:
-            raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
-        if reply_to_id is not None:
-            cursor.execute(
-                "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
-                (reply_to_id, user_a_id, user_b_id),
-            )
+    try:
+        with connection_scope() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT id FROM users WHERE id = %s", (recipient_id,))
             if cursor.fetchone() is None:
-                raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
-        cursor.execute(
-            """
-            INSERT INTO messages (user_a_id, user_b_id, sender_id, body, reply_to_id)
-            VALUES (%s, %s, %s, '', %s)
-            """,
-            (user_a_id, user_b_id, sender_id, reply_to_id),
+                raise ValueError(f"Người dùng id={recipient_id} không tồn tại.")
+            if reply_to_id is not None:
+                cursor.execute(
+                    "SELECT id FROM messages WHERE id = %s AND user_a_id = %s AND user_b_id = %s",
+                    (reply_to_id, user_a_id, user_b_id),
+                )
+                if cursor.fetchone() is None:
+                    raise ValueError("Tin nhắn được trả lời không nằm trong hội thoại này.")
+            cursor.execute(
+                """
+                INSERT INTO messages
+                    (user_a_id, user_b_id, sender_id, body, reply_to_id, client_op_id)
+                VALUES (%s, %s, %s, '', %s, %s)
+                """,
+                (user_a_id, user_b_id, sender_id, reply_to_id, client_op_id),
+            )
+            message_id = int(cursor.lastrowid or 0)
+            cursor.execute(
+                "INSERT INTO message_attachments"
+                " (message_id, storage_name, mime, byte_size, width, height, sha256)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (message_id, storage_name, mime, byte_size, width, height, sha256),
+            )
+            conn.commit()
+            return message_id
+    except IntegrityError as exc:  # gửi lại (hoặc đua) cùng mã thao tác
+        return _resolve_duplicate_op(
+            exc, sender_id, client_op_id, kind="image", body="",
+            reply_to_id=reply_to_id, recipient_id=recipient_id, sha256=sha256,
         )
-        message_id = int(cursor.lastrowid or 0)
+
+
+@_retry_on_deadlock
+def mark_delivered(message_id: int, recipient_id: int) -> bool:
+    """Người NHẬN xác nhận đã nhận tin: ghi ``delivered_at`` đúng một lần.
+
+    Chỉ người trong hội thoại và **không phải** người gửi mới đánh dấu được, và mốc cũ
+    không bị ghi đè (``delivered_at IS NULL``) nên gửi lại ack là vô hại.
+
+    Returns:
+        ``True`` nếu lần này thật sự ghi mốc, ``False`` nếu đã có mốc từ trước.
+    """
+    message_id = _check_positive_int(message_id, "message_id")
+    recipient_id = _check_positive_int(recipient_id, "recipient_id")
+    with connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute(
-            "INSERT INTO message_attachments"
-            " (message_id, storage_name, mime, byte_size, width, height, sha256)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (message_id, storage_name, mime, byte_size, width, height, sha256),
+            "UPDATE messages SET delivered_at = NOW()"
+            " WHERE id = %s AND delivered_at IS NULL AND sender_id <> %s"
+            "   AND (user_a_id = %s OR user_b_id = %s)",
+            (message_id, recipient_id, recipient_id, recipient_id),
         )
+        changed = cursor.rowcount > 0
         conn.commit()
-        return message_id
+    return changed
 
 
 # Cảm xúc của một tin được gộp ngay trong câu SQL đọc tin nhắn: một lần polling vẫn chỉ
@@ -1324,7 +1447,7 @@ _ATTACHMENT_FIELDS = (
 
 _MESSAGE_FIELDS = (
     "m.id, m.sender_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, "
-    "m.pinned_at, "
+    "m.pinned_at, m.client_op_id, m.delivered_at, "
     "r.sender_id AS reply_sender_id, r.body AS reply_body, r.deleted_at AS reply_deleted_at, "
     f"{_ATTACHMENT_FIELDS}, "
     f"{_REACTION_FIELDS}"
