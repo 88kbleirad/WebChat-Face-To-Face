@@ -2282,6 +2282,20 @@ def fetch_user_names(user_ids: list[int] | set[int] | tuple[int, ...]) -> dict[i
         return {int(row[0]): row[1] for row in cursor.fetchall() or []}
 
 
+def _sender_labels(names: pd.Series, ids: pd.Series) -> pd.Series:
+    """Nhãn **người gửi** duy nhất trong một khung dữ liệu.
+
+    ``users.full_name`` không phải khoá: nhiều tài khoản có thể cùng họ tên (một lớp học
+    có nhiều "Nguyễn Văn An"). Thống kê dashboard phải tính theo **người dùng**, không theo
+    chuỗi tên, nên khi một tên xuất hiện cho từ hai id trở lên thì nhãn thêm hậu tố ``#id``
+    để hai người không bị gộp thành một dòng/cột biểu đồ. Tên không trùng thì giữ nguyên
+    (không làm đổi giao diện của trường hợp thường gặp).
+    """
+    duplicate = names.duplicated(keep=False)
+    suffixed = names.astype(str) + " (#" + ids.astype(str) + ")"
+    return names.where(~duplicate, suffixed)
+
+
 def fetch_messages_between(
     start_date: str | date | datetime | None = None,
     end_date: str | date | datetime | None = None,
@@ -2299,7 +2313,9 @@ def fetch_messages_between(
 
     Returns:
         DataFrame các cột: id, sender_id, user_a_id, user_b_id, created_at, body_len
-        (và body nếu with_body) — sắp xếp mới nhất trước.
+        (và body nếu with_body) — sắp xếp mới nhất trước. Thêm ``sender_name`` (họ tên) và
+        ``sender_label`` — nhãn người gửi **duy nhất theo id**, thêm ``#id`` khi nhiều tài
+        khoản trùng họ tên (dùng cho mọi thống kê nhóm theo người gửi).
     """
     # Không JOIN trong truy vấn này: so sánh trực tiếp trên created_at để dùng
     # index idx_messages_created_at (JOIN sẽ khiến optimizer chọn index khác).
@@ -2327,6 +2343,8 @@ def fetch_messages_between(
     df = pd.DataFrame(rows, columns=columns)
     if not df.empty:
         df["sender_name"] = df["sender_id"].map(fetch_user_names(df["sender_id"].tolist()))
+        # Danh tính người gửi: tên trùng nhau giữa nhiều tài khoản thì nhãn thêm ``#id``.
+        df["sender_label"] = _sender_labels(df["sender_name"], df["sender_id"])
     return df
 
 

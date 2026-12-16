@@ -59,9 +59,23 @@ def _daily_chart(df: pd.DataFrame) -> str:
     return _png(fig)
 
 
+def sender_counts(df: pd.DataFrame) -> pd.Series:
+    """Số tin theo **người gửi**, nhiều nhất trước.
+
+    Nhóm theo ``sender_label`` (duy nhất theo ``sender_id``) chứ KHÔNG theo ``sender_name``:
+    hai tài khoản trùng họ tên vẫn là hai mục riêng — thống kê giữ đúng danh tính người dùng.
+    """
+    return df.groupby("sender_label").size().sort_values(ascending=False)
+
+
+def top_sender_counts(df: pd.DataFrame, top: int = 5) -> pd.Series:
+    """``top`` người gửi nhiều tin nhất, xếp tăng dần để vẽ biểu đồ cột ngang."""
+    return sender_counts(df).head(top).sort_values(ascending=True)
+
+
 def _top_senders_chart(df: pd.DataFrame, top: int = 5) -> str:
     """Biểu đồ cột ngang: những người gửi nhiều tin nhắn nhất."""
-    counts = df.groupby("sender_name").size().sort_values(ascending=True).tail(top)
+    counts = top_sender_counts(df, top)
     fig, ax = plt.subplots(figsize=(7.5, 3.0), dpi=110)
     counts.plot(kind="barh", ax=ax, color="#16a34a")
     ax.set_xlabel("Số tin nhắn")

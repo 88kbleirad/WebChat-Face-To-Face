@@ -78,7 +78,7 @@
       <thead><tr><th>Người gửi</th><th>Số tin nhắn</th><th>Tỉ lệ trong khoảng lọc</th></tr></thead>
       <tbody>
         {% for row in rows %}
-          <tr><td>{{ row.sender_name }}</td><td>{{ "{:,}".format(row.count) }}</td><td>{{ row.share }}%</td></tr>
+          <tr><td>{{ row.sender_label }}</td><td>{{ "{:,}".format(row.count) }}</td><td>{{ row.share }}%</td></tr>
         {% endfor %}
       </tbody>
     </table></div>
@@ -96,7 +96,7 @@
         <tbody>
           {% for message in recent %}
             <tr>
-              <td>{{ message.sender_name }}</td>
+              <td>{{ message.sender_label }}</td>
               <td>{{ message.created_at.strftime('%d/%m/%Y %H:%M') if message.created_at else '' }}</td>
               <td class="muted">[nội dung riêng tư · {{ "{:,}".format(message.body_len) }} ký tự]</td>
             </tr>

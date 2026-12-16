@@ -240,6 +240,7 @@ def test_required_indexes():
     assert requests["uq_friend_requests_pair"] == "sender_id,recipient_id"
     assert requests["idx_friend_requests_recipient"] == "recipient_id,status"
     assert messages["idx_messages_room"] == "user_a_id,user_b_id,id"
+    assert messages["idx_messages_pinned"] == "user_a_id,user_b_id,pinned_at"
     assert messages["idx_messages_created_at"] == "created_at"
     assert messages["idx_messages_reply"] == "reply_to_id"
 

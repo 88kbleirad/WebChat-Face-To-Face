@@ -21,6 +21,9 @@ MIGRATION_003 = REPO_ROOT / "migrations" / "003_blocks_pins_session_version.sql"
 # sánh "DB cũ + migrations" == "schema.sql mới" còn đúng. (004–006 chỉ đụng message_attachments,
 # bảng không nằm trong TABLES của file này.)
 MIGRATION_007 = REPO_ROOT / "migrations" / "007_message_op_id_delivery.sql"
+# 008 chỉ thêm index cho ``messages`` — cũng là bảng được so với schema.sql, nên chạy để
+# "DB cũ + migrations" trùng khít "schema.sql mới".
+MIGRATION_008 = REPO_ROOT / "migrations" / "008_messages_pinned_index.sql"
 
 TABLES = (
     "users",
@@ -199,7 +202,7 @@ def migrated():
         assert "session_version" not in {r[0] for r in _column_rows(conn, MIG_DB, "users")}
 
         for _ in range(2):  # chạy 2 lần: lần hai không được lỗi, không đổi gì thêm
-            for path in (MIGRATION_003, MIGRATION_007):
+            for path in (MIGRATION_003, MIGRATION_007, MIGRATION_008):
                 for stmt in _statements(path):
                     with conn.cursor() as cur:
                         cur.execute(stmt)
@@ -308,3 +311,42 @@ def test_migration_003_user_blocks_matches_new_schema(migrated):
             )
         assert selfblock.value.errno in (3819, 4025)  # CHECK constraint failed (MySQL / MariaDB)
     conn.commit()
+
+
+def _pinned_index_columns(conn, db_name: str) -> str | None:
+    """Các cột của ``idx_messages_pinned`` (None nếu index chưa có)."""
+    return _exec(
+        conn,
+        """
+        SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index)
+          FROM information_schema.STATISTICS
+         WHERE table_schema = %s AND table_name = 'messages'
+           AND index_name = 'idx_messages_pinned'
+        """,
+        (db_name,),
+    )[0][0]
+
+
+def test_migration_008_pinned_index_matches_schema_and_is_reversible(migrated):
+    """008: thêm index tin ghim, trùng schema.sql; chạy lại không lỗi; rollback rồi chạy lại được."""
+    conn = migrated
+
+    assert _pinned_index_columns(conn, MIG_DB) == "user_a_id,user_b_id,pinned_at"
+    # DB cũ + migrations phải bằng schema.sql hiện tại (đây là điều fixture không so được:
+    # ``_signature`` chỉ đối chiếu PK/FK/CHECK, không đối chiếu index phụ).
+    assert _pinned_index_columns(conn, MIG_DB) == _pinned_index_columns(conn, TEST_DB)
+
+    # ROLLBACK: bỏ index — dữ liệu còn nguyên, tra cứu vẫn chạy (chỉ chậm hơn như trước 008).
+    with conn.cursor() as cur:
+        cur.execute(f"ALTER TABLE `{MIG_DB}`.messages DROP INDEX idx_messages_pinned")
+    conn.commit()
+    assert _pinned_index_columns(conn, MIG_DB) is None
+    assert _exec(conn, f"SELECT COUNT(*) FROM `{MIG_DB}`.messages")[0][0] == 2
+
+    # Chạy lại migration hai lần: idempotent, index trở lại.
+    for _ in range(2):
+        for stmt in _statements(MIGRATION_008):
+            with conn.cursor() as cur:
+                cur.execute(stmt)
+    conn.commit()
+    assert _pinned_index_columns(conn, MIG_DB) == "user_a_id,user_b_id,pinned_at"
