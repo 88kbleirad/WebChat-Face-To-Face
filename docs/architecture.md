@@ -4,6 +4,34 @@
 vụ tách thành module có ranh giới rõ. Tài liệu này ghi lại ai sở hữu logic gì, chiều phụ thuộc,
 và những phương án đã cân nhắc nhưng **không** chọn (kèm bằng chứng).
 
+## Frontend không cần build
+
+Jinja dựng trang và lịch sử chat ngay trong phản hồi HTML. Trang chat nạp module ES
+`static/js/chat/boot.js` từ cùng origin; không cần framework, npm, CDN hay bước bundle.
+CSP tiếp tục dùng `script-src 'self'` cho module ngoài và nonce cho phần khởi tạo theme.
+
+| Tệp | Trách nhiệm |
+|---|---|
+| `static/js/chat/store.js` | Trạng thái soạn tin, con trỏ phân trang, mã gửi lại, thứ tự thao tác cảm xúc, vòng đời kết nối |
+| `static/js/chat/api.js` | HTTP/CSRF, upload multipart, kết nối Socket.IO và chuyển sự kiện |
+| `static/js/chat/render.js` | Bong bóng, thanh ghim, trạng thái tải/lỗi, focus và thông báo cho trình đọc màn hình |
+| `static/js/chat/boot.js` | Nối sự kiện người dùng với mạng, cập nhật trạng thái và giao diện; WebSocket và poll dùng cùng đường vẽ |
+| `static/app.js` | Theme, badge ở cả hai thanh điều hướng, offline, ảnh lỗi và lightbox |
+| `static/style.css` | Token màu, khoảng cách, cỡ chữ, bán kính; responsive và giảm chuyển động |
+
+Chọn module ES để giữ first paint từ server và cơ chế offline hiện có. Đổi sang framework sẽ
+thêm pipeline mà các trang chủ yếu render từ server chưa cần. Đổi sang client-only rendering
+sẽ bỏ lịch sử chat khỏi HTML ban đầu. Hai renderer Jinja/JS vẫn có chi phí bảo trì;
+`tests/test_render_parity.py` so DOM cho cùng dữ liệu thật từ HTTP/API, gồm trả lời, ảnh,
+cảm xúc, sửa/thu hồi, ghim, quyền thao tác và xác nhận đã nhận. `data-signature` chỉ là cache
+phía trình duyệt để bỏ qua lần vẽ không đổi; không phải dữ liệu nghiệp vụ.
+
+Server render sẵn lịch sử nên không có màn tải trống giả khi mở chat. Tải lịch sử cũ có
+`aria-busy` và skeleton đặt ngoài luồng bố cục để không đẩy tin đang đọc. Lỗi HTTP/mạng gỡ
+trạng thái bận và cho thử lại. Chỉ tắt poll sau sự kiện `ready`; mất socket thì tiếp tục
+poll 2 giây. Banner offline không hứa tự gửi lại: nội dung lỗi được giữ trong trang, người
+dùng chọn “Thử lại” với cùng mã thao tác. Focus trên bong bóng/nút được giữ khi cập nhật tin.
+
 ## Bản đồ module
 
 | Module | Sở hữu | Không được biết tới |

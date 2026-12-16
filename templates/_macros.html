@@ -90,18 +90,24 @@
   </article>
 {% endmacro %}
 
-{# Bong bóng tin nhắn: giao diện JS trong chat.html cũng dựng đúng cấu trúc này.
-   data-reactions phải khớp chuỗi của reactionsKey() trong chat.html (user_id:emoji, ngăn bằng ',').
-   data-pinned phải khớp cờ pinned trong signature()/currentSignature() của chat.html. #}
+{# Bong bóng tin nhắn khớp static/js/chat/render.js; test_render_parity.py kiểm hai đường vẽ.
+   data-reactions dùng user_id:emoji, ngăn bằng dấu phẩy; các cờ data-* giữ hợp đồng poll/socket. #}
 {% macro message_bubble(message, me_id) %}
   {% set mine = message.sender_id == me_id %}
   {% set reactions = reactions_of(message) %}
+  {# Bong bóng là MỘT điểm dừng Tab (tabindex="0"); các nút bên trong mang tabindex="-1" và
+     chỉ nhận focus khi người dùng mở chúng bằng Enter/Space trên bong bóng (chat.js). Nhờ vậy
+     hội thoại 28 tin không còn 95 điểm dừng Tab. #}
   <div class="msg {{ 'msg-me' if mine else 'msg-them' }}{{ ' is-deleted' if message.deleted_at }}{{ ' is-pinned' if message.pinned_at }}"
+       tabindex="0" role="listitem"
+       aria-label="Tin nhắn {{ 'của bạn' if mine else 'của người kia' }}{% if message.created_at %}, {{ message.created_at.strftime('%H:%M') }}{% endif %}{{ ', đã ghim' if message.pinned_at }}{{ ', đã chỉnh sửa' if message.edited_at }}{{ ', đã thu hồi' if message.deleted_at }}"
        data-id="{{ message.id }}"
        data-sender="{{ message.sender_id }}"
        data-edited="{{ '1' if message.edited_at else '0' }}"
        data-deleted="{{ '1' if message.deleted_at else '0' }}"
        data-pinned="{{ '1' if message.pinned_at else '0' }}"
+       data-delivered="{{ '1' if message.delivered_at else '0' }}"
+       data-attachment="{{ message.attachment_id or 0 }}"
        data-reply="{{ message.reply_to_id or 0 }}"
        data-reactions="{{ message.reactions_raw or '' }}">
     {% if message.reply_to_id %}
@@ -117,7 +123,7 @@
 
     {% if message.attachment_id and not message.deleted_at %}
       {% set display = image_display_size(message.attachment_width, message.attachment_height) %}
-      <img class="msg-image" alt="Ảnh đính kèm" loading="lazy" decoding="async"
+      <img class="msg-image" alt="Ảnh đính kèm" title="Xem lớn ảnh đính kèm" loading="lazy" decoding="async"
            {% if display %}width="{{ display[0] }}" height="{{ display[1] }}"{% endif %}
            src="{{ url_for('message_image', attachment_id=message.attachment_id) }}">
     {% endif %}
@@ -129,24 +135,25 @@
     <div class="meta">
       {{ message.created_at.strftime('%d/%m/%Y %H:%M') if message.created_at else '' }}
       {% if message.edited_at %}<span class="edited-mark">· đã chỉnh sửa</span>{% endif %}
+      <span class="delivered-mark" {% if not (mine and message.delivered_at) %}hidden{% endif %}>· Đã nhận</span>
       <span class="seen-mark" hidden>· Đã xem</span>
     </div>
 
+    {% if not message.deleted_at %}
     <div class="reactions">
       {% for chip in reaction_chips(reactions) %}
-        <button type="button" class="reaction-chip{{ ' mine' if chip.mine }}" data-emoji="{{ chip.emoji }}"
+        <button type="button" class="reaction-chip{{ ' mine' if chip.mine }}" data-emoji="{{ chip.emoji }}" tabindex="-1"
                 title="{% if chip.mine and chip.count > 1 %}Bạn và người kia{% elif chip.mine %}Bạn{% else %}Người kia{% endif %}">{{ chip.emoji }} {{ chip.count }}</button>
       {% endfor %}
     </div>
 
-    {% if not message.deleted_at %}
       <div class="msg-actions">
-        <button type="button" class="mini act-reply">Trả lời</button>
-        <button type="button" class="mini act-react">Cảm xúc</button>
-        <button type="button" class="mini act-pin">{{ 'Bỏ ghim' if message.pinned_at else 'Ghim' }}</button>
+        <button type="button" class="mini act-reply" tabindex="-1">Trả lời</button>
+        <button type="button" class="mini act-react" tabindex="-1">Cảm xúc</button>
+        <button type="button" class="mini act-pin" tabindex="-1">{{ 'Bỏ ghim' if message.pinned_at else 'Ghim' }}</button>
         {% if mine %}
-          <button type="button" class="mini act-edit">Sửa</button>
-          <button type="button" class="mini act-del">Thu hồi</button>
+          <button type="button" class="mini act-edit" tabindex="-1">Sửa</button>
+          <button type="button" class="mini act-del" tabindex="-1">Thu hồi</button>
         {% endif %}
       </div>
     {% endif %}
