@@ -8,7 +8,7 @@ Chat giữa người với người (không dùng AI), lưu bằng MySQL, có da
 
 - **Tài khoản & hồ sơ**: đăng ký, đăng nhập, đổi mật khẩu, hồ sơ ngôn ngữ.
 - **Bạn bè**: gợi ý, tìm theo tên/nơi ở, gửi/đồng ý lời mời, chặn.
-- **Chat realtime** (WebSocket): trả lời, sửa, thu hồi, cảm xúc, ghim, "đang nhập", "đã xem".
+- **Chat realtime** (WebSocket): trả lời, sửa, thu hồi, cảm xúc, ghim, "đang nhập", "đã xem", "đã nhận"; gửi lại sau khi mạng hỏng không nhân đôi tin.
 - **Ảnh**: png/jpeg/gif/webp, tối đa 5 MiB, chỉ hai người trong hội thoại xem được.
 - **Giao diện**: 6 bộ màu đạt tương phản WCAG 4,5:1.
 - **Dashboard** (admin): thống kê tổng hợp, không hiện nội dung tin.
@@ -51,4 +51,4 @@ Máy không có client MySQL, hoặc dùng Windows: xem [docs/testing.md](docs/t
 
 ## Tài liệu
 
-[Endpoint](docs/endpoints.md) · [Realtime](docs/realtime.md) · [CSDL](docs/database.md) · [Ảnh](docs/images.md) · [Bảo mật](docs/security.md) · [Test](docs/testing.md) · [Quản trị DB](docs/database-admin.md)
+[Kiến trúc](docs/architecture.md) · [Endpoint](docs/endpoints.md) · [Realtime](docs/realtime.md) · [CSDL](docs/database.md) · [Ảnh](docs/images.md) · [Bảo mật](docs/security.md) · [Test](docs/testing.md) · [Quản trị DB](docs/database-admin.md)

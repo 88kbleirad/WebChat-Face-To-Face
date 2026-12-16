@@ -162,7 +162,8 @@
       message.pinned ? "1" : "0",
       String(message.reply_to ? message.reply_to.id : 0),
       String(message.attachment ? message.attachment.id : 0),
-      reactionsKey(message)
+      reactionsKey(message),
+      message.delivered ? "1" : "0"
     ].join("|");
   }
 
@@ -171,7 +172,7 @@
     var body = node.dataset.deleted === "1" ? "" : node.querySelector(".text").textContent;
     return [node.dataset.sender, body, node.dataset.edited, node.dataset.deleted,
             node.dataset.pinned || "0", node.dataset.reply, node.dataset.attachment || "0",
-            node.dataset.reactions || ""].join("|");
+            node.dataset.reactions || "", node.dataset.delivered || "0"].join("|");
   }
 
   function bubble(message) {
@@ -183,6 +184,7 @@
     el.dataset.edited = message.edited ? "1" : "0";
     el.dataset.deleted = message.deleted ? "1" : "0";
     el.dataset.pinned = message.pinned ? "1" : "0";
+    el.dataset.delivered = message.delivered ? "1" : "0";
     el.dataset.reply = message.reply_to ? message.reply_to.id : 0;
     el.dataset.attachment = message.attachment ? message.attachment.id : 0;
     el.dataset.reactions = reactionsKey(message);
@@ -232,6 +234,13 @@
       edited.textContent = "· đã chỉnh sửa";
       meta.append(edited);
     }
+    // "Đã nhận" CHỈ hiện khi server có bằng chứng: người nhận đã ack qua socket
+    // (cột messages.delivered_at). Không ack thì không tuyên bố gì.
+    var delivered = document.createElement("span");
+    delivered.className = "delivered-mark";
+    delivered.textContent = "· Đã nhận";
+    delivered.hidden = !(mine && message.delivered);
+    meta.append(delivered);
     var seen = document.createElement("span");
     seen.className = "seen-mark";
     seen.textContent = "· Đã xem";
@@ -310,6 +319,11 @@
   function append(message) {
     var node = existing(message.id);
     if (node) { sync(node, message); return false; }
+    if (message.client_op_id && pendingOf(message.client_op_id)) {
+      // Tin đã tới qua socket/poll TRƯỚC khi phản hồi HTTP về: bỏ bong bóng "đang gửi".
+      reconcileOp(message.client_op_id, message);
+      return true;
+    }
     dropEmptyState();
     var wasAtBottom = atBottom();
     list.append(bubble(message));
@@ -520,9 +534,14 @@
       .then(function (data) {
         if (!data) return;
         var added = 0;
-        (data.messages || []).forEach(function (message) { if (append(message)) added += 1; });
+        var fromPeer = [];
+        (data.messages || []).forEach(function (message) {
+          if (append(message)) added += 1;
+          if (message.sender_id !== meId) fromPeer.push(message.id);
+        });
         (data.recent || []).forEach(syncExisting);
         renderPinned(data.pinned);
+        ackDelivered(fromPeer);  // xác nhận đã nhận cho những tin lấy được qua HTTP
         if (added) {
           call("/api/messages/" + peerId + "/read", { method: "POST" }).catch(function () {});
         }
@@ -533,36 +552,173 @@
       .catch(function () { /* mất mạng: thử lại ở nhịp sau */ });
   }
 
-  form.addEventListener("submit", function (event) {
-    event.preventDefault();
-    var body = input.value.trim();
-    if (!body) return;
+  // ------------------------------------------------------------------ //
+  // Gửi tin an toàn khi thử lại: mỗi lần gửi mang một mã thao tác (``client_op_id``).
+  // Gửi lại ĐÚNG mã đó — dù phản hồi HTTP bị mất hay hai lần gửi chạy song song — server
+  // vẫn chỉ tạo MỘT tin (ràng buộc ``uq_messages_op`` trong DB là chốt chặn cuối).
+  // ------------------------------------------------------------------ //
+  var pendingOps = {};   // opId -> {body, reply_to}: thao tác chưa được server xác nhận
+  var resumeOp = null;   // thao tác vừa khôi phục từ bong bóng lỗi -> giữ nguyên mã khi gửi lại
+  var finishedOps = {};  // opId -> true: tin đã hiện trên DOM (socket về trước phản hồi HTTP)
 
-    var editing = mode === "edit" && editId;
-    var url = editing
-      ? "/api/messages/" + peerId + "/" + editId
-      : "/api/messages/" + peerId;
-    var payload = { body: body };
-    if (!editing && replyTo) payload.reply_to = replyTo.id;
+  function newOpId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    // Đủ 8-64 ký tự thuộc [A-Za-z0-9_-] theo hợp đồng của server.
+    return "op-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
 
-    input.value = "";
-    sendBtn.disabled = true;
-    call(url, { method: editing ? "PATCH" : "POST", body: JSON.stringify(payload) })
+  function pendingOf(opId) {
+    return list.querySelector('.msg[data-op="' + opId + '"]');
+  }
+
+  // Bong bóng "đang gửi": CỐ Ý không có data-id (server chưa xác nhận) nên không đụng
+  // lastId/firstId và không ảnh hưởng phân trang.
+  function pendingNode(opId, body) {
+    var el = document.createElement("div");
+    el.className = "msg msg-me pending";
+    el.dataset.op = opId;
+    el.dataset.draft = body;
+    var text = document.createElement("div");
+    text.className = "text";
+    text.textContent = body;
+    var meta = document.createElement("div");
+    meta.className = "meta";
+    var state = document.createElement("span");
+    state.className = "state-mark";
+    state.textContent = "đang gửi…";
+    meta.append(state);
+    var retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "mini act-retry";
+    retry.textContent = "Thử lại";
+    retry.hidden = true;
+    el.append(text, meta, retry);
+    return el;
+  }
+
+  // Ghép bong bóng "đang gửi" với tin thật do server trả về (đã ghi vào DB)
+  function reconcileOp(opId, message) {
+    var node = opId ? pendingOf(opId) : null;
+    if (node) node.remove();
+    if (opId) {
+      delete pendingOps[opId];
+      finishedOps[opId] = true;  // tin đã lên DOM: phản hồi HTTP muộn về không phải là lỗi
+      errorEl.hidden = true;     // và bỏ cảnh báo lỗi cũ (thao tác này hoá ra đã thành công)
+    }
+    append(message);
+  }
+
+  function failOp(opId, text) {
+    var node = pendingOf(opId);
+    if (!node) return;
+    node.classList.remove("pending");
+    node.classList.add("failed");
+    node.querySelector(".state-mark").textContent = "chưa gửi được — " + text;
+    node.querySelector(".act-retry").hidden = false;
+  }
+
+  // Gửi lại đúng thao tác đang lỗi: cùng opId nên không thể sinh tin thứ hai.
+  function retryOp(opId) {
+    var draft = pendingOps[opId];
+    if (!draft) return;
+    submitOp(opId, draft.body, draft.reply_to);
+  }
+
+  // Lấy lại nội dung từ bong bóng lỗi vào ô nhập, GIỮ NGUYÊN mã thao tác: sửa rồi gửi
+  // lại vẫn là cùng một thao tác, nên nếu tin đã kịp ghi ở server thì không nhân đôi.
+  function restoreDraft(node) {
+    var opId = node.dataset.op;
+    var draft = pendingOps[opId] || { body: node.dataset.draft || "", reply_to: null };
+    input.value = draft.body;
+    resumeOp = { opId: opId, peerId: peerId };
+    node.remove();
+    delete pendingOps[opId];
+    input.focus();
+  }
+
+  function submitOp(opId, body, replyToId) {
+    var node = pendingOf(opId);
+    if (!node) {
+      dropEmptyState();
+      node = pendingNode(opId, body);
+      list.append(node);
+      scrollDown();
+    }
+    node.classList.remove("failed");
+    node.classList.add("pending");
+    node.querySelector(".state-mark").textContent = "đang gửi…";
+    node.querySelector(".act-retry").hidden = true;
+    pendingOps[opId] = { body: body, reply_to: replyToId };
+
+    var payload = { body: body, client_op_id: opId };
+    if (replyToId) payload.reply_to = replyToId;
+    return call("/api/messages/" + peerId, { method: "POST", body: JSON.stringify(payload) })
       .then(function (res) {
         return res.json().catch(function () { return {}; })
           .then(function (data) { return { ok: res.ok, data: data }; });
       })
       .then(function (result) {
         if (!result.ok || !result.data.message) {
-          showError(result.data.error || "không gửi được tin nhắn");
+          // Tin đã về qua socket trong lúc chờ phản hồi -> KHÔNG báo lỗi sai.
+          if (finishedOps[opId]) return;
+          var why = result.data.error || "không gửi được tin nhắn";
+          failOp(opId, why);
+          showError(why);
           return;
         }
-        if (editing) syncExisting(result.data.message);
-        else append(result.data.message);
         errorEl.hidden = true;
+        reconcileOp(opId, result.data.message);
         clearComposeState();
       })
-      .catch(function (err) { showError(err.message); })
+      .catch(function (err) {
+        // Tin đã về qua socket rồi thì phản hồi lỗi/mất không còn ý nghĩa.
+        if (finishedOps[opId]) return;
+        // Mất mạng trước khi có phản hồi: nội dung nằm trong bong bóng lỗi, mã thao tác
+        // được giữ nguyên nên "Thử lại" không tạo tin thứ hai.
+        failOp(opId, err.message);
+        showError(err.message);
+      });
+  }
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var body = input.value.trim();
+    if (!body) return;
+
+    if (mode === "edit" && editId) {  // sửa tin: đường cũ (đã có id), không cần mã thao tác
+      var messageId = editId;
+      input.value = "";
+      sendBtn.disabled = true;
+      call("/api/messages/" + peerId + "/" + messageId, {
+        method: "PATCH",
+        body: JSON.stringify({ body: body })
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; })
+            .then(function (data) { return { ok: res.ok, data: data }; });
+        })
+        .then(function (result) {
+          if (!result.ok || !result.data.message) {
+            showError(result.data.error || "không sửa được tin nhắn");
+            return;
+          }
+          syncExisting(result.data.message);
+          errorEl.hidden = true;
+          clearComposeState();
+        })
+        .catch(function (err) { showError(err.message); })
+        .then(function () { sendBtn.disabled = false; input.focus(); });
+      return;
+    }
+
+    var opId = resumeOp && resumeOp.peerId === peerId ? resumeOp.opId : newOpId();
+    resumeOp = null;
+    var replyToId = replyTo ? replyTo.id : null;
+    input.value = "";
+    sendBtn.disabled = true;
+    submitOp(opId, body, replyToId)
       .then(function () { sendBtn.disabled = false; input.focus(); });
   });
 
@@ -572,12 +728,25 @@
   // ------------------------------------------------------------------ //
   var imageInput = document.getElementById("image-input");
   var imageBtn = document.getElementById("image-btn");
+  var imageOpId = null;  // mã thao tác của ảnh đang gửi dở (giữ qua các lần thử lại)
+
+  function ackDelivered(ids) {
+    // Ack "đã nhận" chỉ có nghĩa khi có kênh realtime đang mở; không có socket thì thôi
+    // (tin vẫn ở trạng thái "đã gửi" — không tuyên bố điều chưa có bằng chứng).
+    if (!ids.length || !realtimeReady || !socket || !socket.connected) return;
+    ids.forEach(function (id) {
+      socket.emit("delivered", { peer_id: peerId, message_id: id });
+    });
+  }
 
   function uploadImage() {
     var file = imageInput.files && imageInput.files[0];
     if (!file) return;
     var data = new FormData();
     data.append("image", file);
+    // Giữ nguyên mã thao tác qua các lần thử lại để gửi lại không tạo tin thứ hai.
+    if (!imageOpId) imageOpId = newOpId();
+    data.append("client_op_id", imageOpId);
     imageBtn.disabled = true;
     // Không dùng call(): FormData cần trình duyệt tự đặt Content-Type (boundary).
     fetch("/api/messages/" + peerId + "/image", {
@@ -591,16 +760,19 @@
       })
       .then(function (result) {
         if (!result.ok || !result.payload.message) {
+          // Giữ nguyên tệp đã chọn + mã thao tác: người dùng bấm gửi lại là gửi lại
+          // ĐÚNG thao tác cũ, không sinh tin thứ hai.
           showError(result.payload.error || "không gửi được ảnh");
           return;
         }
         errorEl.hidden = true;
         clearComposeState();
         append(result.payload.message);
+        imageOpId = null;  // xong thao tác -> lần gửi sau dùng mã mới
       })
       .catch(function (err) { showError(err.message); })
       .then(function () {
-        imageInput.value = "";
+        if (!imageOpId) imageInput.value = "";  // chỉ xoá lựa chọn khi đã gửi được
         imageBtn.disabled = false;
       });
   }
@@ -612,10 +784,16 @@
 
   list.addEventListener("click", function (event) {
     var button = event.target.closest("button");
-    if (!button) return;
+    if (!button) {
+      // Bấm vào bong bóng gửi lỗi = lấy lại nội dung vào ô nhập (giữ nguyên mã thao tác).
+      var failed = event.target.closest(".msg.failed");
+      if (failed) restoreDraft(failed);
+      return;
+    }
     var node = button.closest(".msg");
     if (!node) return;
-    if (button.classList.contains("act-reply")) startReply(node);
+    if (button.classList.contains("act-retry")) retryOp(node.dataset.op);
+    else if (button.classList.contains("act-reply")) startReply(node);
     else if (button.classList.contains("act-react")) togglePicker(node);
     else if (button.classList.contains("act-edit")) startEdit(node);
     else if (button.classList.contains("act-pin")) doPin(node, node.dataset.pinned !== "1");
@@ -710,8 +888,16 @@
   var realtimeReady = false;
   var realtimeEvents = {
     "message:new": function (data) {
-      if (append(data.message) && data.message.sender_id !== meId) markRead();
+      var added = append(data.message);
+      if (data.message.sender_id !== meId) {
+        // Ack "đã nhận" ngay khi tin hiện lên máy này — đây là bằng chứng duy nhất cho
+        // trạng thái delivered mà người gửi thấy.
+        ackDelivered([data.message.id]);
+        if (added) markRead();
+      }
     },
+    // Người kia xác nhận đã nhận tin của mình -> cập nhật bong bóng (thêm "Đã nhận")
+    "message:delivered": function (data) { syncExisting(data.message); },
     "message:updated": function (data) {
       syncExisting(data.message);
       if (data.pinned) renderPinned(data.pinned);

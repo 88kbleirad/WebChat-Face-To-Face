@@ -17,6 +17,10 @@ from conftest import REPO_ROOT, TEST_DB, _admin_connect
 MIG_DB = "webchat_db_mig_test"
 FIXTURE_V1 = REPO_ROOT / "tests" / "fixtures" / "schema_v1.sql"
 MIGRATION_003 = REPO_ROOT / "migrations" / "003_blocks_pins_session_version.sql"
+# 007 sửa bảng ``messages`` — cũng là bảng được so với schema.sql, nên phải chạy để phép so
+# sánh "DB cũ + migrations" == "schema.sql mới" còn đúng. (004–006 chỉ đụng message_attachments,
+# bảng không nằm trong TABLES của file này.)
+MIGRATION_007 = REPO_ROOT / "migrations" / "007_message_op_id_delivery.sql"
 
 TABLES = (
     "users",
@@ -195,9 +199,10 @@ def migrated():
         assert "session_version" not in {r[0] for r in _column_rows(conn, MIG_DB, "users")}
 
         for _ in range(2):  # chạy 2 lần: lần hai không được lỗi, không đổi gì thêm
-            for stmt in _statements(MIGRATION_003):
-                with conn.cursor() as cur:
-                    cur.execute(stmt)
+            for path in (MIGRATION_003, MIGRATION_007):
+                for stmt in _statements(path):
+                    with conn.cursor() as cur:
+                        cur.execute(stmt)
             conn.commit()
 
         yield conn

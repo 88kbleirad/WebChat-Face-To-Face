@@ -11,6 +11,7 @@ from PIL import Image
 
 import app as webapp
 import db
+from services import media
 from conftest import be_friends, make_user
 from test_realtime_browser import (  # dùng lại fixture + helper đã có
     _is_poll,
@@ -191,7 +192,7 @@ def test_image_boxes_match_display_size(browser, live_server, monkeypatch, tmp_p
             measured = page.evaluate(MEASURE_IMAGES)
             assert len(measured) == len(cases), (label, measured)
             for (width, height), box in zip(cases, measured):
-                expected = webapp._fit_within(width, height)
+                expected = media._fit_within(width, height)
                 where = (label, "bong bóng", (width, height), "mong đợi", expected, "đo được", box)
                 assert box["mine"] is mine, where
                 assert (int(box["attrWidth"]), int(box["attrHeight"])) == expected, where
@@ -362,7 +363,7 @@ def test_new_image_keeps_peer_at_bottom_without_layout_shift(
             " return {attrs: [img.getAttribute('width'), img.getAttribute('height')],"
             "         box: [+r.width.toFixed(1), +r.height.toFixed(1)]}; }"
         )
-        expected = webapp._fit_within(300, 2000)
+        expected = media._fit_within(300, 2000)
         assert rendered["attrs"] == [str(expected[0]), str(expected[1])], rendered
         assert abs(rendered["box"][0] - expected[0]) <= 1 and abs(rendered["box"][1] - expected[1]) <= 1, rendered
     finally:

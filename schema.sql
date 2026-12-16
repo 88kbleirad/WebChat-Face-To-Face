@@ -63,11 +63,17 @@ CREATE TABLE IF NOT EXISTS messages (
   sender_id   INT NOT NULL,
   body        TEXT NOT NULL,
   reply_to_id INT NULL,
+  -- Mã thao tác do client sinh để gửi lại an toàn (idempotency key). NULL = client không gửi.
+  -- UNIQUE (sender_id, client_op_id): gửi lại cùng mã chỉ tạo một dòng (nhiều NULL không đụng nhau).
+  client_op_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- Thời điểm NGƯỜI NHẬN xác nhận đã nhận (ack qua socket). NULL = chưa có bằng chứng đã nhận.
+  delivered_at DATETIME NULL,
   edited_at   DATETIME NULL,
   deleted_at  DATETIME NULL,
   -- NULL = không ghim, có giá trị = thời điểm tin được ghim trong hội thoại
   pinned_at   DATETIME NULL,
+  UNIQUE KEY uq_messages_op (sender_id, client_op_id),
   INDEX idx_messages_room (user_a_id, user_b_id, id),
   INDEX idx_messages_created_at (created_at),
   INDEX idx_messages_sender (sender_id, created_at),

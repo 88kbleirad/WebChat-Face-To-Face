@@ -24,23 +24,15 @@ Chạy: ``python app.py`` rồi mở http://127.0.0.1:5000
 """
 from __future__ import annotations
 
-import base64
-import hashlib
-import io
 import logging
 import os
 import secrets
 from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable
 from urllib.parse import urlparse
 
-import matplotlib
-
-matplotlib.use("Agg")  # vẽ biểu đồ phía server, không cần màn hình
-import matplotlib.pyplot as plt  # noqa: E402
-import pandas as pd  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from flask import (  # noqa: E402
     Flask,
@@ -60,9 +52,34 @@ from werkzeug.security import check_password_hash, generate_password_hash  # noq
 from werkzeug.wrappers import Response  # noqa: E402
 
 import db  # noqa: E402
-import image_dims  # noqa: E402
 import realtime  # noqa: E402
 from ratelimit import LIMITER  # noqa: E402
+from services import events  # noqa: E402
+from services.dashboard import _daily_chart, _summary, _top_senders_chart  # noqa: E402
+from services.media import (  # noqa: E402
+    IMAGE_MAX_BYTES,
+    _image_display_size,
+    _upload_root,
+)
+from services.messaging import (  # noqa: E402
+    WRITE_LIMIT,
+    WRITE_WINDOW_SECONDS,
+    ApiResult,
+    _api_edit,
+    _api_pin,
+    _api_presence,
+    _api_read,
+    _api_recall,
+    _api_remove_reaction,
+    _api_send,
+    _api_send_image,
+    _api_set_reaction,
+    _api_typing,
+    _forbidden_result,
+    _friend_or_none,
+    _message_json,
+    _reactions_of,
+)
 
 load_dotenv()
 
@@ -120,7 +137,8 @@ app.config.update(
 )
 
 # WebSocket cho trang chat (xem realtime.py). Polling HTTP vẫn chạy nguyên vẹn làm đường
-# dự phòng: mất socket thì trang chat tự quay lại vòng poll.
+# dự phòng: mất socket thì trang chat tự quay lại vòng poll. Handler socket gọi thẳng hàm dịch
+# vụ trong ``services/messaging.py``, không có module ứng dụng nào phải trao qua lại.
 realtime.init_app(app)
 
 CHAT_PAGE_SIZE = 50  # số tin nhắn mỗi lần tải trong hội thoại
@@ -135,15 +153,12 @@ SEARCH_MAX_PAGE = 1000  # trang xa nhất được phép (kẹp lại, không b�
 
 # Giới hạn tần suất (xem ratelimit.py). Tất cả nằm trong RAM của MỘT tiến trình:
 # chạy nhiều worker thì giới hạn thực tế nhân theo số worker — cần Redis nếu muốn chia sẻ.
+# Hạn mức của thao tác chat (gửi/sửa/ghim/tải ảnh) nằm ở ``services/messaging.py``.
 LOGIN_ATTEMPTS_PER_KEY = 8  # sai 8 lần / 5 phút cho một cặp (IP, email)
 LOGIN_ATTEMPTS_PER_IP = 40  # sai 40 lần / 5 phút cho một IP (chặn dò email hàng loạt)
 LOGIN_WINDOW_SECONDS = 300
 SIGNUP_LIMIT = 10  # 10 lần đăng ký / giờ / IP
 SIGNUP_WINDOW_SECONDS = 3600
-SEND_LIMIT = 60  # 60 tin / phút / người dùng
-SEND_WINDOW_SECONDS = 60
-WRITE_LIMIT = 120  # sửa / thu hồi / ghim / chặn: 120 lần / phút / người dùng
-WRITE_WINDOW_SECONDS = 60
 INVITE_LIMIT = 30  # 30 lời mời / giờ / người dùng
 INVITE_WINDOW_SECONDS = 3600
 PASSWORD_FAIL_LIMIT = 5  # sai mật khẩu hiện tại 5 lần / 15 phút
@@ -151,26 +166,14 @@ PASSWORD_WINDOW_SECONDS = 900
 SEARCH_LIMIT = 30  # 30 lần tìm / phút / người dùng
 SEARCH_WINDOW_SECONDS = 60
 
-# Ảnh chat: trần riêng cho MỖI ảnh (chỉ route upload được nới; mọi route khác vẫn 256 KB),
-# và hạn mức gửi ảnh riêng để không đốt băng thông bằng ảnh.
-IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# Trần ảnh, hạn mức dung lượng và kích thước hiển thị nằm ở ``services/media.py``; hạn mức số
+# lần upload nằm ở ``services/messaging.py``. Ở tầng HTTP chỉ còn một thứ thuộc về request:
+# dung sai phần bao multipart.
+#
 # Trần 5 MiB áp cho **dung lượng tệp**, nhưng trần *request* phải tính cả phần bao multipart
 # (headers + boundary + tên tệp: đo được ~247 B). Không có dung sai này thì tệp đúng 5 MiB bị
 # 413 ngay ở tầng request (ngưỡng thực tế chỉ ~5.242.633 B) — xem tests/test_image_display.py.
 IMAGE_MULTIPART_SLACK_BYTES = 64 * 1024
-UPLOAD_LIMIT = 30  # 30 ảnh / 5 phút / người dùng
-UPLOAD_WINDOW_SECONDS = 300
-# Trần TỔNG dung lượng ảnh của MỘT người: chỉ tính ảnh còn trong CSDL (thu hồi tin là trả lại
-# dung lượng). Đổi bằng biến môi trường IMAGE_QUOTA_MB (số nguyên MB; 0 = không cho gửi ảnh).
-IMAGE_QUOTA_BYTES = 100 * 1024 * 1024
-# Hiển thị ảnh kiểu Discord: khung tối đa 400×300 px và **không bao giờ phóng to** ảnh nhỏ hơn
-# khung (ảnh 50×50 hiện 50×50). Server tính kích thước hiển thị để giao diện chừa chỗ trước khi
-# ảnh tải xong (không giật bố cục).
-IMAGE_DISPLAY_MAX_WIDTH = 400
-IMAGE_DISPLAY_MAX_HEIGHT = 300
-# Trần số điểm ảnh (chống ảnh "bom"): vượt ⇒ 400, không ghi gì. Chỉ đọc header nên không cấp phát
-# bộ nhớ theo kích thước khai báo (PNG 8000×6000 chỉ ~70 byte).
-IMAGE_MAX_PIXELS = 40_000_000
 
 # Hash giả cho email không tồn tại: vẫn băm để thời gian phản hồi không lộ email nào có thật.
 _DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(24))
@@ -312,13 +315,6 @@ def _csp_nonce() -> str:
         nonce = secrets.token_urlsafe(16)
         request.environ[key] = nonce
     return str(nonce)
-
-
-def _reactions_of(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """Cảm xúc của một tin nhắn dưới dạng danh sách (rỗng nếu tin đã bị thu hồi)."""
-    if message.get("deleted_at"):
-        return []
-    return db.parse_reactions(message.get("reactions_raw"))
 
 
 def _reaction_chips(reactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -530,394 +526,11 @@ def _safe_next(target: str) -> str | None:
     return target
 
 
-def _reply_json(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Thông tin tin nhắn được trả lời (None nếu đây là tin thường)."""
-    if not row.get("reply_to_id"):
-        return None
-    return {
-        "id": int(row["reply_to_id"]),
-        "sender_id": int(row["reply_sender_id"]),
-        "body": row.get("reply_body") or "",
-        "deleted": row.get("reply_deleted_at") is not None,
-        # Tin được trả lời có thể chỉ có ảnh (body rỗng) — khác hẳn "đã thu hồi".
-        "has_image": row.get("reply_attachment_id") is not None,
-    }
-
-
-def _message_json(row: dict[str, Any]) -> dict[str, Any]:
-    """Chuyển một dòng tin nhắn thành JSON (kèm chuỗi thời gian để hiển thị)."""
-    created = row.get("created_at")
-    return {
-        "id": int(row["id"]),
-        "sender_id": int(row["sender_id"]),
-        "body": row["body"],
-        "created_at": created.isoformat(sep=" ") if hasattr(created, "isoformat") else str(created),
-        "created_at_display": created.strftime("%d/%m/%Y %H:%M")
-        if hasattr(created, "strftime")
-        else str(created),
-        "edited": row.get("edited_at") is not None,
-        "deleted": row.get("deleted_at") is not None,
-        "pinned": row.get("pinned_at") is not None,
-        "reply_to": _reply_json(row),
-        # Ảnh đính kèm (None nếu không có); body rỗng + attachment khác "đã thu hồi".
-        "attachment": _attachment_json(row),
-        # Tin bị thu hồi không hiện cảm xúc (db.delete_message cũng đã xoá chúng)
-        "reactions": _reactions_of(row),
-    }
-
-
-def _attachment_json(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Thông tin ảnh đính kèm của một dòng tin nhắn (``None`` nếu tin không có ảnh).
-
-    Kèm ``width``/``height`` gốc (kích thước người xem thấy, đã tính EXIF Orientation) và
-    ``display_*`` đã thu vừa :data:`IMAGE_DISPLAY_MAX_WIDTH` × :data:`IMAGE_DISPLAY_MAX_HEIGHT`
-    — giao diện dùng ``display_*`` cho thuộc tính ``width``/``height`` của ``<img>`` để chừa chỗ
-    trước khi ảnh tải xong. Ảnh cũ chưa đo kích thước thì cả bốn trường là ``None``.
-    """
-    if row.get("attachment_id") is None:
-        return None
-    width = row.get("attachment_width")
-    height = row.get("attachment_height")
-    display = _image_display_size(width, height)
-    attachment_id = int(row["attachment_id"])
-    return {
-        "id": attachment_id,
-        "url": f"/media/{attachment_id}",
-        "mime": row.get("attachment_mime") or "",
-        "bytes": int(row.get("attachment_bytes") or 0),
-        "width": int(width) if width else None,
-        "height": int(height) if height else None,
-        "display_width": display[0] if display else None,
-        "display_height": display[1] if display else None,
-    }
-
-
-class _ImageTooLarge(Exception):
-    """Ảnh vượt trần :data:`IMAGE_MAX_BYTES` (đọc theo luồng, không tin Content-Length)."""
-
-
-def _sniff_image(head: bytes) -> tuple[str, str] | None:
-    """Nhận diện ảnh bằng **magic bytes**; trả ``(mime, đuôi file)`` hoặc ``None``.
-
-    Chỉ bốn loại: PNG, JPEG, GIF, WEBP. SVG/HTML/PHP (kể cả khi đặt tên ``.png``) đều
-    không khớp chữ ký nào nên bị từ chối.
-    """
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png", ".png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", ".jpg"
-    if head[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif", ".gif"
-    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp", ".webp"
-    return None
-
-
-# Metadata bị bỏ trước khi ghi ảnh ra đĩa: EXIF/XMP (APP1), IPTC (APP13), chú thích (COM)
-# ở JPEG; các chunk văn bản/EXIF ở PNG; EXIF/XMP ở WEBP. Nhờ vậy toạ độ GPS, thông tin
-# thiết bị và ảnh thu nhỏ trong EXIF không còn nằm trong tệp phục vụ qua ``/media``.
-_JPEG_DROP_MARKERS = (0xE1, 0xED, 0xFE)
-_PNG_DROP_CHUNKS = (b"eXIf", b"tEXt", b"iTXt", b"zTXt", b"tIME")
-_WEBP_DROP_CHUNKS = (b"EXIF", b"XMP ")
-
-
-def _jpeg_exif_orientation(payload: bytes) -> tuple[int, bool] | None:
-    """Đọc thẻ ``Orientation`` (0x0112) của một APP1 EXIF; trả ``(giá trị, little_endian)``.
-
-    ``None`` khi payload không phải EXIF đọc được hoặc không có thẻ — khi đó cả khối EXIF
-    bị bỏ, không giữ lại byte nào.
-    """
-    if not payload.startswith(b"Exif\x00\x00"):
-        return None
-    tiff = payload[6:]
-    if len(tiff) < 8:
-        return None
-    if tiff[:2] == b"II":
-        little = True
-    elif tiff[:2] == b"MM":
-        little = False
-    else:
-        return None
-    order = "little" if little else "big"
-
-    def u16(offset: int) -> int:
-        return int.from_bytes(tiff[offset : offset + 2], order)
-
-    def u32(offset: int) -> int:
-        return int.from_bytes(tiff[offset : offset + 4], order)
-
-    if u16(2) != 0x002A:
-        return None
-    ifd0 = u32(4)
-    if ifd0 + 2 > len(tiff):
-        return None
-    count = u16(ifd0)
-    if ifd0 + 2 + count * 12 > len(tiff):
-        return None
-    for index in range(count):
-        entry = ifd0 + 2 + index * 12
-        if u16(entry) != 0x0112:
-            continue
-        if u16(entry + 2) != 3:  # kiểu SHORT
-            return None
-        value = u16(entry + 8)
-        return (value, little) if 1 <= value <= 8 else None
-    return None
-
-
-def _jpeg_orientation_only_exif(orientation: int, little: bool) -> bytes:
-    """APP1 EXIF tối giản: **chỉ** có thẻ Orientation, không GPS/thiết bị/ảnh thu nhỏ.
-
-    Giữ Orientation để ảnh chụp dọc không bị xoay sai khi trình duyệt áp EXIF; mọi thứ
-    khác của EXIF gốc bị loại bỏ hẳn khỏi tệp.
-    """
-    order = "little" if little else "big"
-
-    def u16(value: int) -> bytes:
-        return value.to_bytes(2, order)
-
-    def u32(value: int) -> bytes:
-        return value.to_bytes(4, order)
-
-    entry = u16(0x0112) + u16(3) + u32(1) + u16(orientation) + b"\x00\x00"
-    tiff = (b"II" if little else b"MM") + u16(0x002A) + u32(8) + u16(1) + entry + u32(0)
-    return b"Exif\x00\x00" + tiff
-
-
-def _strip_jpeg_metadata(data: bytes) -> bytes:
-    """Bỏ APP1 (EXIF/XMP), APP13 (IPTC), COM; đổi APP1 EXIF thành bản chỉ còn Orientation.
-
-    Không giải mã và không nén lại: dữ liệu nén sau ``SOS`` được sao nguyên. Tệp hỏng thì
-    trả nguyên bản — hàm này không bao giờ làm mất ảnh.
-    """
-    out = bytearray(data[:2])
-    pos = 2
-    while pos + 1 < len(data):
-        if data[pos] != 0xFF:
-            return data
-        marker_pos = pos + 1
-        while marker_pos < len(data) and data[marker_pos] == 0xFF:
-            marker_pos += 1
-        if marker_pos >= len(data):
-            return data
-        marker = data[marker_pos]
-        if marker == 0xDA:  # SOS: phần còn lại là dữ liệu nén, giữ nguyên
-            out += data[pos:]
-            return bytes(out)
-        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # marker không có trường độ dài
-            out += data[pos : marker_pos + 1]
-            pos = marker_pos + 1
-            continue
-        if marker_pos + 3 > len(data):
-            return data
-        length = int.from_bytes(data[marker_pos + 1 : marker_pos + 3], "big")
-        end = marker_pos + 1 + length
-        if length < 2 or end > len(data):
-            return data
-        if marker in _JPEG_DROP_MARKERS:
-            if marker == 0xE1:
-                found = _jpeg_exif_orientation(bytes(data[marker_pos + 3 : end]))
-                if found is not None:
-                    segment = _jpeg_orientation_only_exif(*found)
-                    out += b"\xff\xe1" + (len(segment) + 2).to_bytes(2, "big") + segment
-        else:
-            out += data[pos:end]
-        pos = end
-    return data
-
-
-def _strip_png_metadata(data: bytes) -> bytes:
-    """Bỏ chunk chữ/EXIF của PNG (``eXIf``, ``tEXt``, ``iTXt``, ``zTXt``, ``tIME``).
-
-    Giữ nguyên các chunk ảnh và CRC của chúng; tệp hỏng/thiếu ``IEND`` thì trả nguyên bản.
-    """
-    out = bytearray(data[:8])
-    pos = 8
-    saw_iend = False
-    while pos + 8 <= len(data):
-        length = int.from_bytes(data[pos : pos + 4], "big")
-        kind = data[pos + 4 : pos + 8]
-        end = pos + 12 + length
-        if end > len(data):
-            return data
-        if kind not in _PNG_DROP_CHUNKS:
-            out += data[pos:end]
-        pos = end
-        if kind == b"IEND":
-            saw_iend = True
-            break
-    if not saw_iend or pos != len(data):
-        return data
-    return bytes(out) if len(out) != len(data) else data
-
-
-def _strip_webp_metadata(data: bytes) -> bytes:
-    """Bỏ chunk ``EXIF``/``XMP `` của WEBP và xoá cờ tương ứng trong ``VP8X``.
-
-    RIFF không có chunk nào bị bỏ thì trả nguyên bản; tệp hỏng thì trả nguyên bản.
-    """
-    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
-        return data
-    chunks = bytearray()
-    pos = 12
-    dropped = False
-    while pos + 8 <= len(data):
-        kind = data[pos : pos + 4]
-        size = int.from_bytes(data[pos + 4 : pos + 8], "little")
-        end = pos + 8 + size + (size & 1)
-        if end > len(data):
-            return data
-        if kind in _WEBP_DROP_CHUNKS:
-            dropped = True
-        else:
-            chunk = data[pos:end]
-            if kind == b"VP8X" and len(chunk) >= 9:
-                # Byte cờ của VP8X: 0x08 = có EXIF, 0x04 = có XMP.
-                chunk = chunk[:8] + bytes([chunk[8] & ~0x0C]) + chunk[9:]
-            chunks += chunk
-        pos = end
-    if not dropped or pos != len(data):
-        return data
-    return b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"WEBP" + bytes(chunks)
-
-
-def _strip_image_metadata(data: bytes, ext: str) -> bytes:
-    """Tước metadata (EXIF/GPS, XMP, IPTC, chú thích) trước khi ghi ảnh ra đĩa.
-
-    JPEG giữ lại đúng thẻ Orientation ``1..8`` để ảnh chụp dọc không bị xoay sai. GIF
-    (không có khối EXIF) và dữ liệu không phân tích được thì giữ nguyên. Kích thước chỉ
-    giảm hoặc bằng ban đầu nên không phá trần :data:`IMAGE_MAX_BYTES`.
-    """
-    try:
-        if ext == ".jpg":
-            return _strip_jpeg_metadata(data)
-        if ext == ".png":
-            return _strip_png_metadata(data)
-        if ext == ".webp":
-            return _strip_webp_metadata(data)
-    except Exception:  # phòng thủ: dọn metadata không được chặn upload
-        return data
-    return data
-
-
-class _ImageTooManyPixels(Exception):
-    """Ảnh khai báo nhiều điểm ảnh hơn trần :data:`IMAGE_MAX_PIXELS`."""
-
-
-def _fit_within(
-    width: int | None,
-    height: int | None,
-    max_width: int = IMAGE_DISPLAY_MAX_WIDTH,
-    max_height: int = IMAGE_DISPLAY_MAX_HEIGHT,
-) -> tuple[int, int] | None:
-    """Thu ảnh vừa khung ``max_width × max_height``, giữ tỉ lệ, **không phóng to**.
-
-    Trả ``(rộng, cao)`` để hiển thị (mỗi cạnh ≥ 1 px), hoặc ``None`` khi chưa biết kích thước
-    gốc (``None``/0/âm) — khi đó giao diện giữ tỉ lệ bằng CSS.
-
-    Ví dụ: ``400×300`` giữ nguyên, ``4000×3000 → 400×300``, ``300×2000 → 45×300``,
-    ``2000×300 → 400×60``, ``50×50 → 50×50``, ``1×5000 → 1×300``.
-    """
-    if width is None or height is None or width < 1 or height < 1:
-        return None
-    scale = min(max_width / width, max_height / height, 1.0)
-    return max(1, round(width * scale)), max(1, round(height * scale))
-
-
-def _image_display_size(width: Any, height: Any) -> tuple[int, int] | None:
-    """Kích thước hiển thị từ hai giá trị ``width``/``height``; ``None`` khi chưa biết."""
-    if width is None or height is None:
-        return None
-    try:
-        return _fit_within(int(width), int(height))
-    except (TypeError, ValueError):
-        return None
-
-
 # Jinja dùng hàm này trong macro ``message_bubble``; đăng ký ngay sau định nghĩa vì khối
 # ``app.jinja_env.globals.update(...)`` phía trên chạy trước khi hàm này tồn tại.
 app.jinja_env.globals["image_display_size"] = _image_display_size
 
 
-def _process_image(data: bytes, ext: str) -> tuple[bytes, int | None, int | None]:
-    """Tước metadata + đo kích thước ảnh **trước khi ghi ra đĩa**.
-
-    Kích thước đọc từ **header** (``image_dims``, không giải mã, không cần Pillow) và đã tính
-    EXIF Orientation: ảnh chụp dọc lưu kích thước sau khi đổi chỗ để chừa đúng chỗ người xem
-    thấy (điểm ảnh giữ nguyên, thẻ Orientation 2..8 vẫn được giữ cho trình duyệt tự xoay).
-    Header hỏng ⇒ ``(None, None)`` — ảnh chỉ có chữ ký vẫn lưu nguyên bản như trước.
-
-    Raises:
-        _ImageTooManyPixels: Ảnh khai báo hơn :data:`IMAGE_MAX_PIXELS` điểm ảnh.
-    """
-    size = image_dims.displayed_size(data, ext)
-    if size is not None and size[0] * size[1] > IMAGE_MAX_PIXELS:
-        raise _ImageTooManyPixels
-    width, height = size if size else (None, None)
-    return _strip_image_metadata(data, ext), width, height
-
-
-def _upload_root() -> Path:
-    """Thư mục gốc lưu ảnh: ``UPLOAD_DIR`` hoặc ``<repo>/instance/uploads`` (ngoài static)."""
-    raw = os.getenv("UPLOAD_DIR") or str(Path(app.root_path) / "instance" / "uploads")
-    root = Path(raw).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
-def _read_image_bytes(stream: Any) -> bytes:
-    """Đọc toàn bộ ảnh theo luồng, trần :data:`IMAGE_MAX_BYTES` (không tin ``Content-Length``).
-
-    Tách khỏi phần ghi tệp để còn kiểm hạn mức dung lượng **trước khi** ghi ra đĩa.
-
-    Raises:
-        _ImageTooLarge: Dữ liệu vượt trần.
-    """
-    data = stream.read(IMAGE_MAX_BYTES + 1)
-    if len(data) > IMAGE_MAX_BYTES:
-        raise _ImageTooLarge
-    return data
-
-
-def _image_quota_bytes() -> int:
-    """Trần TỔNG dung lượng ảnh của một người, đọc ``IMAGE_QUOTA_MB`` (mặc định 100 MB)."""
-    raw = (os.getenv("IMAGE_QUOTA_MB") or "").strip()
-    if not raw:
-        return IMAGE_QUOTA_BYTES
-    try:
-        megabytes = int(raw)
-    except ValueError:
-        return IMAGE_QUOTA_BYTES
-    return max(0, megabytes) * 1024 * 1024
-
-
-def _store_image(data: bytes, ext: str) -> tuple[str, int]:
-    """Ghi ảnh (đã đọc sẵn) vào ``<root>/<YYYY>/<MM>/<uuid4>.<ext>``; trả ``(storage_name, số byte)``.
-
-    Tên file do **server** sinh (không dùng tên client gửi, không có ``..``).
-    """
-    now = datetime.now()
-    storage_name = f"{now:%Y}/{now:%m}/{secrets.token_hex(16)}{ext}"
-    target = _upload_root() / storage_name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
-    return storage_name, len(data)
-
-
-def _remove_stored_image(storage_name: str | None) -> None:
-    """Xoá file ảnh (best-effort): lỗi dọn dẹp không được làm hỏng request.
-
-    Không bao giờ xoá ngoài ``_upload_root`` dù ``storage_name`` trong DB bị sửa tay.
-    """
-    if not storage_name:
-        return
-    try:
-        root = _upload_root()
-        target = (root / storage_name).resolve()
-        if target.is_relative_to(root):
-            target.unlink(missing_ok=True)
-    except OSError:  # pragma: no cover — quyền/đĩa hỏng: chỉ cảnh báo
-        logging.getLogger(__name__).warning("Không xoá được ảnh %r", storage_name)
 
 
 def _profile_form(user: dict[str, Any]) -> dict[str, str]:
@@ -1099,7 +712,7 @@ def login_submit():
 def logout():
     """Đóng phiên đăng nhập (ngắt luôn socket đang mở của người này)."""
     if g.user is not None:
-        realtime.disconnect_user(g.user["id"])
+        events.disconnect_user(g.user["id"])
     session.clear()
     flash("Đã đăng xuất.", "success")
     return redirect(url_for("login_page"))
@@ -1289,7 +902,7 @@ def send_friend_request(user_id: int):
     except ValueError as e:
         flash(str(e), "error")
     else:
-        realtime.broadcast_badge(user_id, pending=db.count_pending_requests(user_id))
+        events.broadcast_badge(user_id, pending=db.count_pending_requests(user_id))
         flash("Đã gửi lời mời kết bạn.", "success")
     return redirect(_back("home_page"))
 
@@ -1299,7 +912,7 @@ def send_friend_request(user_id: int):
 def accept_friend_request(request_id: int):
     """Chấp nhận lời mời kết bạn (chỉ người nhận)."""
     if db.accept_friend_request(g.user["id"], request_id):
-        realtime.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
+        events.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
         flash("Đã chấp nhận lời mời kết bạn.", "success")
     else:
         flash("Không tìm thấy lời mời đang chờ để chấp nhận.", "error")
@@ -1311,7 +924,7 @@ def accept_friend_request(request_id: int):
 def reject_friend_request(request_id: int):
     """Từ chối lời mời kết bạn (chỉ người nhận)."""
     if db.reject_friend_request(g.user["id"], request_id):
-        realtime.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
+        events.broadcast_badge(g.user["id"], pending=db.count_pending_requests(g.user["id"]))
         flash("Đã từ chối lời mời kết bạn.", "success")
     else:
         flash("Không tìm thấy lời mời đang chờ để từ chối.", "error")
@@ -1347,9 +960,9 @@ def block_user(user_id: int):
     else:
         if blocked:
             # Đá hai bên khỏi room WebSocket: người bị chặn không được thấy tin mới nữa.
-            realtime.close_conversation(g.user["id"], user_id)
+            events.close_conversation(g.user["id"], user_id)
             # Tin của người vừa chặn không còn được tính là chưa đọc.
-            realtime.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
+            events.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
         flash("Đã chặn người dùng này." if blocked else "Người dùng này đã bị chặn.", "success")
     return redirect(_back("friends_page"))
 
@@ -1368,7 +981,7 @@ def unblock_user(user_id: int):
         flash(str(e), "error")
     else:
         if removed:
-            realtime.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
+            events.broadcast_badge(g.user["id"], unread=db.count_unread(g.user["id"]))
         flash("Đã bỏ chặn." if removed else "Người này không nằm trong danh sách chặn.", "success")
     return redirect(_back("blocked_page"))
 
@@ -1428,7 +1041,7 @@ def password_submit():
     LIMITER.clear(key)
     session["sv"] = int(new_version)
     # session_version vừa tăng: mọi socket đang mở cũng phải đăng xuất như phiên HTTP.
-    realtime.disconnect_user(g.user["id"])
+    events.disconnect_user(g.user["id"])
     flash("Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập sau.", "success")
     return redirect(url_for("password_page"))
 
@@ -1436,63 +1049,6 @@ def password_submit():
 # --------------------------------------------------------------------------- #
 # Chat
 # --------------------------------------------------------------------------- #
-def _friend_or_none(user_id: int, peer_id: int) -> dict[str, Any] | None:
-    """Hồ sơ người bạn nếu hai người đang là bạn bè, ngược lại ``None``.
-
-    Dùng chung cho route HTTP (qua :func:`_require_friend`) và sự kiện WebSocket — sự kiện
-    socket không có ``g.user`` nên phải nhận ``user_id`` tường minh. Chặn người khác cũng
-    làm mất quan hệ bạn bè (``db.block_user`` xoá lời mời đã chấp nhận), nên hàm này đồng
-    thời là phép kiểm "không bị chặn".
-    """
-    peer = db.get_user(peer_id)
-    if peer is None:
-        return None
-    relation = db.get_friend_request_between(user_id, peer_id)
-    if relation is None or relation["status"] != "accepted":
-        return None
-    return peer
-
-
-class ApiResult(NamedTuple):
-    """Kết quả của một thao tác JSON: dùng chung cho route HTTP và sự kiện WebSocket.
-
-    ``app.realtime`` gọi đúng các hàm ``_api_*`` này rồi biến ``ApiResult`` thành sự kiện
-    socket, nên quyền/hạn mức/kiểm tra kiểu chỉ tồn tại ở một chỗ.
-    """
-
-    status: int
-    payload: dict[str, Any]
-    headers: dict[str, str] = {}
-
-
-def _ok_result(payload: dict[str, Any], status: int = 200) -> ApiResult:
-    return ApiResult(status, payload)
-
-
-def _error_result(message: str, status: int = 400) -> ApiResult:
-    return ApiResult(status, {"error": message})
-
-
-def _forbidden_result() -> ApiResult:
-    """403 như :func:`_forbidden` nhưng ở dạng :class:`ApiResult`."""
-    return _error_result("Bạn chỉ có thể nhắn tin với người đã kết bạn.", status=403)
-
-
-def _limit_result(key: str, limit: int, window: float) -> ApiResult | None:
-    """Như :func:`_limited` nhưng trả :class:`ApiResult` để socket cũng dùng được.
-
-    429 kèm ``Retry-After`` y hệt HTTP (route HTTP dựng lại header từ ``headers``).
-    """
-    ok, retry = LIMITER.hit(key, limit, window)
-    if ok:
-        return None
-    return ApiResult(
-        429,
-        {"error": "Bạn đã thao tác quá nhiều lần. Hãy thử lại sau ít phút."},
-        {"Retry-After": str(max(1, int(retry)))},
-    )
-
-
 def _as_response(result: ApiResult) -> Any:
     """Phản hồi HTTP từ một :class:`ApiResult` (giữ nguyên mã trạng thái và header)."""
     return jsonify(result.payload), result.status, result.headers
@@ -1525,44 +1081,6 @@ def _json_object() -> dict[str, Any]:
     """
     payload = request.get_json(silent=True)
     return payload if isinstance(payload, dict) else {}
-
-
-def _text_field(payload: dict[str, Any], name: str) -> str:
-    """Đọc một trường văn bản trong thân JSON, đã cắt khoảng trắng hai đầu.
-
-    Thiếu trường hoặc ``null`` → chuỗi rỗng (route tự báo "không được để trống").
-
-    Raises:
-        ValueError: Giá trị không phải chuỗi (số, mảng, object). Trước đây ``str()`` ép
-            `{"body": [1, 2]}` thành ``"[1, 2]"`` nên vẫn ghi vào MySQL.
-    """
-    value = payload.get(name)
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ValueError(f"{name} phải là chuỗi, nhận {type(value).__name__}.")
-    return value.strip()
-
-
-def _optional_int_field(payload: dict[str, Any], name: str) -> int | None:
-    """Đọc một trường id tuỳ chọn trong thân JSON; ``null``/``0`` nghĩa là không có.
-
-    Chỉ nhận số nguyên thật: ``true``/``1.5``/``"1"``/``1e999`` (vô cực) là 400 — trước đây
-    ``int()`` ép chúng thành 1 (và ``int(inf)`` ném OverflowError → 500).
-
-    Raises:
-        ValueError: Giá trị không phải số nguyên, hoặc là số âm.
-    """
-    value = payload.get(name)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} phải là số nguyên, nhận {type(value).__name__}.")
-    if value == 0:
-        return None
-    if value < 0:
-        raise ValueError(f"{name} phải là số nguyên dương, nhận {value}.")
-    return value
 
 
 @app.get("/chat/<int:peer_id>")
@@ -1650,105 +1168,6 @@ def api_messages(peer_id: int):
     )
 
 
-def _api_send(user_id: int, peer_id: int, payload: dict[str, Any]) -> ApiResult:
-    """Gửi một tin nhắn: quyền, hạn mức, kiểm tra kiểu — dùng chung HTTP và WebSocket."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    if (limited := _limit_result(f"send:{user_id}", SEND_LIMIT, SEND_WINDOW_SECONDS)):
-        return limited
-
-    try:
-        body = _text_field(payload, "body")
-        reply_to_id = _optional_int_field(payload, "reply_to")
-        message_id = db.send_message(user_id, peer_id, body, reply_to_id=reply_to_id)
-    except (TypeError, ValueError) as e:
-        return _error_result(str(e))
-
-    db.touch_last_seen(user_id)
-    created = db.get_message(message_id)
-    payload = {"status": "success", "message": _message_json(created)}
-    realtime.broadcast_message_new(user_id, peer_id, payload["message"])
-    realtime.broadcast_badge(peer_id, unread=db.count_unread(peer_id))
-    return _ok_result(payload, status=201)
-
-
-def _api_send_image(
-    user_id: int, peer_id: int, upload: Any, reply_to: Any = None
-) -> ApiResult:
-    """Nhận một ảnh (multipart): kiểm magic bytes -> xử lý ảnh -> ghi file -> ghi DB -> phát realtime.
-
-    Chỉ nhận png/jpeg/webp/gif theo **nội dung**. Trước khi ghi, :func:`_process_image` tước
-    metadata (EXIF/GPS, XMP, IPTC, chú thích), đo kích thước từ header (đổi chỗ theo EXIF
-    Orientation) và từ chối ảnh khai báo quá nhiều điểm ảnh (400). Nếu ghi file xong mà DB lỗi
-    thì file vừa ghi bị xoá rồi mới ném lỗi ra ngoài (không để rác trên đĩa).
-    """
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    if (limited := _limit_result(f"upload:{user_id}", UPLOAD_LIMIT, UPLOAD_WINDOW_SECONDS)):
-        return limited
-    if upload is None or not getattr(upload, "filename", ""):
-        return _error_result("Thiếu tệp ảnh (trường 'image').")
-
-    head = upload.stream.read(16)
-    upload.stream.seek(0)
-    sniffed = _sniff_image(head)
-    if sniffed is None:
-        return _error_result("Tệp không phải ảnh png/jpeg/webp/gif hợp lệ.")
-    mime, ext = sniffed
-
-    try:
-        reply_to_id = None if reply_to in (None, "") else int(reply_to)
-    except (TypeError, ValueError):
-        return _error_result("reply_to phải là số nguyên.")
-
-    try:
-        data = _read_image_bytes(upload.stream)
-    except _ImageTooLarge:
-        return _error_result(
-            f"Ảnh quá lớn (tối đa {IMAGE_MAX_BYTES // (1024 * 1024)} MB).", status=413
-        )
-
-    try:
-        data, width, height = _process_image(data, ext)
-    except _ImageTooManyPixels:
-        return _error_result(
-            f"Ảnh quá nhiều điểm ảnh (tối đa {IMAGE_MAX_PIXELS // 1_000_000} megapixel).",
-            status=400,
-        )
-
-    quota = _image_quota_bytes()
-    if db.image_storage_bytes(user_id) + len(data) > quota:
-        return _error_result(
-            f"Bạn đã dùng hết dung lượng ảnh ({quota // (1024 * 1024)} MB). "
-            "Hãy thu hồi bớt ảnh cũ rồi thử lại.",
-            status=413,
-        )
-
-    storage_name, byte_size = _store_image(data, ext)
-
-    try:
-        message_id = db.send_image_message(
-            user_id,
-            peer_id,
-            storage_name,
-            mime,
-            byte_size,
-            reply_to_id,
-            width=width,
-            height=height,
-            sha256=hashlib.sha256(data).hexdigest(),
-        )
-    except BaseException:
-        _remove_stored_image(storage_name)  # DB lỗi -> không để file mồ côi
-        raise
-
-    db.touch_last_seen(user_id)
-    payload = {"status": "success", "message": _message_json(db.get_message(message_id))}
-    realtime.broadcast_message_new(user_id, peer_id, payload["message"])
-    realtime.broadcast_badge(peer_id, unread=db.count_unread(peer_id))
-    return _ok_result(payload, status=201)
-
-
 @app.post("/api/messages/<int:peer_id>/image")
 @login_required
 def api_send_image(peer_id: int):
@@ -1761,7 +1180,11 @@ def api_send_image(peer_id: int):
     request.max_content_length = IMAGE_MAX_BYTES + IMAGE_MULTIPART_SLACK_BYTES
     return _as_response(
         _api_send_image(
-            g.user["id"], peer_id, request.files.get("image"), request.form.get("reply_to")
+            g.user["id"],
+            peer_id,
+            request.files.get("image"),
+            request.form.get("reply_to"),
+            request.form.get("client_op_id"),
         )
     )
 
@@ -1806,26 +1229,6 @@ def api_send_message(peer_id: int):
     return _as_response(_api_send(g.user["id"], peer_id, _json_object()))
 
 
-def _api_edit(user_id: int, peer_id: int, message_id: int, payload: dict[str, Any]) -> ApiResult:
-    """Sửa nội dung tin nhắn của chính mình (dùng chung HTTP và WebSocket)."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
-        return limited
-
-    try:
-        body = _text_field(payload, "body")
-        updated = db.edit_message(user_id, peer_id, message_id, body)
-    except (TypeError, ValueError) as e:
-        return _error_result(str(e))
-    if not updated:
-        return _error_result("Không tìm thấy tin nhắn của bạn để sửa.", status=404)
-
-    payload = {"status": "success", "message": _message_json(db.get_message(message_id))}
-    realtime.broadcast_message_update(user_id, peer_id, payload["message"])
-    return _ok_result(payload)
-
-
 @app.patch("/api/messages/<int:peer_id>/<int:message_id>")
 @login_required
 def api_edit_message(peer_id: int, message_id: int):
@@ -1833,53 +1236,11 @@ def api_edit_message(peer_id: int, message_id: int):
     return _as_response(_api_edit(g.user["id"], peer_id, message_id, _json_object()))
 
 
-def _api_recall(user_id: int, peer_id: int, message_id: int) -> ApiResult:
-    """Thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
-        return limited
-
-    revoked, storage_name = db.revoke_message(user_id, peer_id, message_id)
-    if not revoked:
-        return _error_result("Không tìm thấy tin nhắn của bạn để thu hồi.", status=404)
-    _remove_stored_image(storage_name)  # dọn file ảnh ngay, không để truy cập lại
-
-    payload = {
-        "status": "success",
-        "message": _message_json(db.get_message(message_id)),
-        "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
-    }
-    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
-    return _ok_result(payload)
-
-
 @app.delete("/api/messages/<int:peer_id>/<int:message_id>")
 @login_required
 def api_delete_message(peer_id: int, message_id: int):
     """JSON thu hồi tin nhắn của chính mình (xoá mềm, nội dung bị xoá)."""
     return _as_response(_api_recall(g.user["id"], peer_id, message_id))
-
-
-def _api_pin(user_id: int, peer_id: int, message_id: int, pinned: bool) -> ApiResult:
-    """Ghim/bỏ ghim một tin: trả JSON tin nhắn + danh sách ghim của hội thoại."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    if (limited := _limit_result(f"write:{user_id}", WRITE_LIMIT, WRITE_WINDOW_SECONDS)):
-        return limited
-    try:
-        changed = db.set_pinned(user_id, peer_id, message_id, pinned)
-    except ValueError as e:
-        return _error_result(str(e))
-    if not changed:
-        return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
-    payload = {
-        "status": "success",
-        "message": _message_json(db.get_message(message_id)),
-        "pinned": [_message_json(row) for row in db.get_pinned(user_id, peer_id)],
-    }
-    realtime.broadcast_message_update(user_id, peer_id, payload["message"], payload["pinned"])
-    return _ok_result(payload)
 
 
 @app.post("/api/messages/<int:peer_id>/<int:message_id>/pin")
@@ -1896,45 +1257,11 @@ def api_unpin_message(peer_id: int, message_id: int):
     return _as_response(_api_pin(g.user["id"], peer_id, message_id, False))
 
 
-def _api_set_reaction(
-    user_id: int, peer_id: int, message_id: int, payload: dict[str, Any]
-) -> ApiResult:
-    """Thả (hoặc đổi) cảm xúc của mình cho một tin — như ``PUT /reaction``."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-
-    try:
-        if db.set_reaction(user_id, peer_id, message_id, payload.get("emoji")) is None:
-            return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
-    except ValueError as e:
-        return _error_result(str(e))
-
-    payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
-    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
-    return _ok_result(payload_out)
-
-
 @app.put("/api/messages/<int:peer_id>/<int:message_id>/reaction")
 @login_required
 def api_set_reaction(peer_id: int, message_id: int):
     """JSON thả (hoặc đổi) cảm xúc của mình cho một tin nhắn trong hội thoại."""
     return _as_response(_api_set_reaction(g.user["id"], peer_id, message_id, _json_object()))
-
-
-def _api_remove_reaction(user_id: int, peer_id: int, message_id: int) -> ApiResult:
-    """Bỏ cảm xúc của mình khỏi một tin — như ``DELETE /reaction``."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-
-    try:
-        if db.remove_reaction(user_id, peer_id, message_id) is None:
-            return _error_result("Không tìm thấy tin nhắn này trong hội thoại.", status=404)
-    except ValueError as e:
-        return _error_result(str(e))
-
-    payload_out = {"status": "success", "message": _message_json(db.get_message(message_id))}
-    realtime.broadcast_message_update(user_id, peer_id, payload_out["message"])
-    return _ok_result(payload_out)
 
 
 @app.delete("/api/messages/<int:peer_id>/<int:message_id>/reaction")
@@ -1944,17 +1271,6 @@ def api_remove_reaction(peer_id: int, message_id: int):
     return _as_response(_api_remove_reaction(g.user["id"], peer_id, message_id))
 
 
-def _api_read(user_id: int, peer_id: int) -> ApiResult:
-    """Đánh dấu đã đọc hội thoại (route HTTP và sự kiện socket ``read``)."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    last_read_id = db.mark_read(user_id, peer_id)
-    realtime.broadcast_read(user_id, peer_id, last_read_id)
-    # Tab khác của chính người vừa đọc cũng phải mất số chưa đọc ngay.
-    realtime.broadcast_badge(user_id, unread=db.count_unread(user_id))
-    return _ok_result({"status": "success", "last_read_id": last_read_id})
-
-
 @app.post("/api/messages/<int:peer_id>/read")
 @login_required
 def api_mark_read(peer_id: int):
@@ -1962,27 +1278,11 @@ def api_mark_read(peer_id: int):
     return _as_response(_api_read(g.user["id"], peer_id))
 
 
-def _api_typing(user_id: int, peer_id: int) -> ApiResult:
-    """Báo cho người kia biết mình đang nhập tin."""
-    if _friend_or_none(user_id, peer_id) is None:
-        return _forbidden_result()
-    db.set_typing(user_id, peer_id)
-    realtime.broadcast_typing(user_id, peer_id)
-    return _ok_result({"status": "success"})
-
-
 @app.post("/api/typing/<int:peer_id>")
 @login_required
 def api_typing(peer_id: int):
     """JSON báo cho người kia biết mình đang nhập tin."""
     return _as_response(_api_typing(g.user["id"], peer_id))
-
-
-def _api_presence(user_id: int) -> ApiResult:
-    """Nhịp tim giữ trạng thái 'đang hoạt động' chính xác."""
-    db.touch_last_seen(user_id)
-    realtime.broadcast_presence(user_id)
-    return _ok_result({"status": "success"})
 
 
 @app.post("/api/presence")
@@ -2004,54 +1304,6 @@ def api_notification_count():
     )
 
 
-# --------------------------------------------------------------------------- #
-# Dashboard quản trị CSDL
-# --------------------------------------------------------------------------- #
-def _png(fig: Any) -> str:
-    """Chuyển figure matplotlib thành chuỗi base64 để nhúng thẳng vào HTML."""
-    buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", bbox_inches="tight")
-    plt.close(fig)
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
-
-
-def _summary(df: pd.DataFrame, overview: dict[str, Any]) -> dict[str, Any]:
-    """Các chỉ số hiển thị trên thẻ số liệu của dashboard."""
-    total_requests = int(overview.get("total_requests") or 0)
-    accepted = int(overview.get("accepted_requests") or 0)
-    return {
-        "total_users": int(overview.get("total_users") or 0),
-        "onboarded_users": int(overview.get("onboarded_users") or 0),
-        "total_messages": int(overview.get("total_messages") or 0),
-        "recalled_messages": int(overview.get("recalled_messages") or 0),
-        "messages_in_range": len(df),
-        "pending_requests": int(overview.get("pending_requests") or 0),
-        "accepted_requests": accepted,
-        "accept_rate": round(100 * accepted / total_requests, 1) if total_requests else 0.0,
-        "active_senders": int(overview.get("active_senders") or 0),
-        "messages_7d": int(overview.get("messages_7d") or 0),
-        "avg_messages_per_pair": overview.get("avg_messages_per_pair") or 0,
-    }
-
-
-def _daily_chart(df: pd.DataFrame) -> str:
-    """Biểu đồ cột: số tin nhắn theo từng ngày."""
-    daily = df.assign(ngay=pd.to_datetime(df["created_at"]).dt.date).groupby("ngay").size()
-    fig, ax = plt.subplots(figsize=(7.5, 3.0), dpi=110)
-    daily.plot(kind="bar", ax=ax, color="#2563eb")
-    ax.set_xlabel("Ngày")
-    ax.set_ylabel("Số tin nhắn")
-    ax.tick_params(axis="x", rotation=45)
-    return _png(fig)
-
-
-def _top_senders_chart(df: pd.DataFrame, top: int = 5) -> str:
-    """Biểu đồ cột ngang: những người gửi nhiều tin nhắn nhất."""
-    counts = df.groupby("sender_name").size().sort_values(ascending=True).tail(top)
-    fig, ax = plt.subplots(figsize=(7.5, 3.0), dpi=110)
-    counts.plot(kind="barh", ax=ax, color="#16a34a")
-    ax.set_xlabel("Số tin nhắn")
-    return _png(fig)
 
 
 @app.get("/dashboard")

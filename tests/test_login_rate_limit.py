@@ -1,7 +1,7 @@
 """Test giới hạn tần suất (ratelimit.py): đăng nhập, đăng ký, gửi tin, tìm kiếm.
 
-Ngưỡng lấy từ hằng số trong ``app.py`` (không viết lại số ở đây) để đổi ngưỡng chỉ phải
-sửa một chỗ; riêng các ca cần ít request thì hạ ngưỡng bằng ``monkeypatch``.
+Ngưỡng lấy từ hằng số trong ``services/messaging.py``/``app.py`` (không viết lại số ở đây) để đổi
+ngưỡng chỉ phải sửa một chỗ; riêng các ca cần ít request thì hạ ngưỡng bằng ``monkeypatch``.
 """
 
 import re
@@ -11,6 +11,7 @@ from conftest import make_user
 
 import app as webapp
 from ratelimit import LIMITER, RateLimiter
+from services import messaging
 
 CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
 PASSWORD = "matkhau123"
@@ -156,7 +157,9 @@ def test_api_send_message_returns_json_429(client, monkeypatch):
     from conftest import be_friends
 
     be_friends(an["id"], binh["id"])
-    monkeypatch.setattr(webapp, "SEND_LIMIT", 2)
+    # Ngưỡng gửi tin nằm ở services.messaging (dùng chung cho route HTTP và sự kiện socket);
+    # ``app.py`` chỉ nhập lại các hằng số của miền ghi, không còn ``SEND_LIMIT``.
+    monkeypatch.setattr(messaging, "SEND_LIMIT", 2)
 
     token = _csrf(client)
     client.post("/login", data={"email": "an@example.com", "password": PASSWORD, "csrf_token": token})

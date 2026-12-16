@@ -15,8 +15,8 @@ Toàn bộ route của app (`app.py`). Mọi route `/api/*` trả JSON; route tr
 | POST | `/friend-request/<id>/accept` , `/reject` | Trả lời lời mời kết bạn |
 | POST | `/friends/<peer_id>/remove` | Huỷ kết bạn (lịch sử tin nhắn vẫn nằm trong MySQL) |
 | GET | `/chat/<peer_id>` | Cửa sổ chat (`?q=` tìm kiếm, `?before=<id>` tin cũ hơn) |
-| GET | `/api/messages/<peer_id>` | Poll: tin mới, 20 tin gần nhất (trạng thái đã sửa/thu hồi), đang nhập, đang hoạt động, mốc đã đọc của bạn kia |
-| POST | `/api/messages/<peer_id>` | Gửi tin (`body`, `reply_to` tuỳ chọn) |
+| GET | `/api/messages/<peer_id>` | Poll: tin mới, 20 tin gần nhất (trạng thái đã sửa/thu hồi), đang nhập, đang hoạt động, mốc đã đọc của bạn kia. Mỗi tin mang `delivered` (true **chỉ khi** người nhận đã ack `delivered` qua socket) |
+| POST | `/api/messages/<peer_id>` | Gửi tin (`body`, `reply_to`, `client_op_id` tuỳ chọn). Gửi lại **cùng** `client_op_id` (8-64 ký tự `A-Za-z0-9_-`) trả về **đúng tin đã tạo** và không tạo dòng mới, kể cả khi hai lần gửi chạy song song; cùng mã nhưng khác nội dung/người nhận/ảnh → `409`. Không gửi mã = hành vi cũ |
 | POST | `/api/messages/<peer_id>/image` | Gửi một ảnh (multipart, trường `image`, CSRF bằng header `X-CSRF-Token`); trần **5 MiB** chỉ cho route này và **hạn mức tổng 100 MB/người** (`IMAGE_QUOTA_MB`) — xem [images.md](images.md) |
 | GET | `/media/<attachment_id>` | Ảnh đính kèm: chỉ hai người trong hội thoại **và** còn là bạn bè, tin đã thu hồi ⇒ `404` — xem [images.md](images.md) |
 | PATCH/DELETE | `/api/messages/<peer_id>/<message_id>` | Sửa / thu hồi tin của mình |
@@ -35,7 +35,7 @@ Thân JSON: mọi route nhận thân (gửi, sửa, cảm xúc) đều đọc b�
 hỏng — là rỗng, nên route trả về lỗi thường lệ `400` và không ghi gì. Đừng dùng
 `request.get_json(silent=True) or {}` thay cho nó: `get_json` trả về nguyên giá trị khi JSON hợp lệ
 mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), nên `payload.get(...)` ném
-`AttributeError` → `500`. Trường văn bản đọc bằng `app._text_field()`, chỉ nhận chuỗi:
+`AttributeError` → `500`. Trường văn bản đọc bằng `services.messaging._text_field()`, chỉ nhận chuỗi:
 `{"body": [1, 2]}`, `123` hay một object là `400` — không bị `str()` ép thành nội dung tin nhắn.
 
 ## Ảnh đính kèm trong JSON
@@ -43,7 +43,7 @@ mà không phải object (nó chỉ đổi JSON thiếu/hỏng thành `None`), n
 Mỗi tin nhắn có `attachment`:
 `{id, url, mime, bytes, width, height, display_width, display_height}` hoặc `null`.
 `width`/`height` là kích thước **gốc sau khi xoay theo EXIF**; `display_*` do server tính bằng
-`app._fit_within(w, h, 400, 300)` — thu vừa khung và **không phóng to** (ảnh 50×50 hiện 50×50) —
+`services.media._fit_within(w, h, 400, 300)` — thu vừa khung và **không phóng to** (ảnh 50×50 hiện 50×50) —
 giao diện đặt vào thuộc tính `width`/`height` của `<img>` để chừa đúng chỗ trước khi ảnh tải xong.
 Ảnh cũ chưa đo kích thước trả cả bốn trường `null` (giữ tỉ lệ bằng CSS, có thể giật một lần;
 điền bằng `scripts/backfill_image_dims.py`).
@@ -55,7 +55,8 @@ giao diện đặt vào thuộc tính `width`/`height` của `<img>` để chừ
 `401` sai thông tin đăng nhập / gọi API khi chưa có phiên, `403` chat với người chưa kết bạn hoặc mở
 `/dashboard` khi email không nằm trong `ADMIN_EMAILS`, `404` sửa tin không phải của mình (cả thả cảm
 xúc/ghim tin ngoài cuộc trò chuyện) và mọi trường hợp không có quyền xem ảnh,
-`413` thân request vượt trần — **256 KB cho mọi route, riêng `POST /api/messages/<peer_id>/image`
+`409` mã thao tác (`client_op_id`) đã dùng cho một thao tác khác nội dung — **không** ghi thêm dòng
+nào, `413` thân request vượt trần — **256 KB cho mọi route, riêng `POST /api/messages/<peer_id>/image`
 được nới lên 5 MiB (dung lượng **tệp**; request cộng thêm 64 KiB cho phần bao multipart)** — hoặc người dùng đã hết **hạn mức tổng dung lượng ảnh** (`IMAGE_QUOTA_MB`,
 mặc định 100 MB), `429` vượt giới hạn tần suất
 (kèm header `Retry-After`; JSON cho `/api/*`), `503` không kết nối được MySQL (trang HTML hoặc JSON
