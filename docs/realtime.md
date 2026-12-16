@@ -32,7 +32,8 @@ Mỗi sự kiện một object JSON, cùng quy tắc kiểm tra kiểu như API 
 `ready` (`{user_id, peer_id}` sau khi vào room), `message:new`
 (`{message}`), `message:updated` (`{message, pinned}` — sửa/thu hồi/cảm xúc/ghim), `read`
 (`{user_id, last_read_id}`), `typing` (`{user_id, typing}`), `presence` (`{user_id, online}`),
-`conversation:closed` (`{reason: "blocked"}` khi bị chặn giữa chừng), `badge`
+`conversation:closed` (`{reason: "blocked"}` khi bị chặn, `{reason: "unfriended"}` khi bị huỷ kết
+bạn giữa chừng — cả hai đều đá mọi socket của cặp đó ra khỏi room), `badge`
 (`{pending?}`/`{unread?}` — chỉ trường vừa đổi; xem mục huy hiệu bên dưới), `error`
 (`{event, error, retry?}` — payload sai/hết hạn mức thì chỉ trả lỗi, **không** ngắt kết nối),
 `message:delivered` (`{message}` — người nhận vừa ack, nên `message.delivered = true`).
