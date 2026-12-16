@@ -1,0 +1,12 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "topbarHeight": 61,
+  "tabbarHeight": 0,
+  "horizontalOverflow": 0,
+  "messageCount": 50,
+  "actionTabStops": 0,
+  "liveRegions": 1
+}

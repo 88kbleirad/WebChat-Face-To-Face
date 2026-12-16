@@ -3,9 +3,14 @@
 {% block title %}Thông báo — WebChat{% endblock %}
 
 {% block content %}
+{# Một <h1> cho cả trang, ba khối bên dưới là <h2>: trước đây trang có ba <h1> nên cây
+   tiêu đề không nói được đâu là tiêu đề trang (tests/test_ui_accessibility.py canh). #}
 <section class="panel">
   <div class="section-head">
-    <h1>Lời mời kết bạn <span class="count">{{ incoming|length }}</span></h1>
+    <h1>Thông báo</h1>
+  </div>
+  <div class="section-head">
+    <h2>Lời mời kết bạn <span class="count">{{ incoming|length }}</span></h2>
   </div>
 
   {% if incoming %}
@@ -38,7 +43,7 @@
 
 <section class="panel">
   <div class="section-head">
-    <h1>Lời mời đã gửi <span class="count">{{ outgoing|length }}</span></h1>
+    <h2>Lời mời đã gửi <span class="count">{{ outgoing|length }}</span></h2>
   </div>
 
   {% if outgoing %}
@@ -64,7 +69,7 @@
 
 <section class="panel">
   <div class="section-head">
-    <h1>Kết nối mới <span class="count">{{ accepted|length }}</span></h1>
+    <h2>Kết nối mới <span class="count">{{ accepted|length }}</span></h2>
   </div>
 
   {% if accepted %}

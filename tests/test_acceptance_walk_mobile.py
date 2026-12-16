@@ -356,14 +356,16 @@ def test_reaction_pin_and_theme_on_a_phone(phone_contexts, live_server):
     assert [item["id"] for item in db.get_pinned(an["id"], binh["id"])] == [message_id]
 
     # --- theme --------------------------------------------------------------- #
-    assert page_a.evaluate("() => document.documentElement.dataset.theme") != "light"
+    original_theme = page_a.evaluate("() => document.documentElement.dataset.theme")
+    chosen_theme = "coffee" if original_theme == "light" else "light"
     page_a.click("#theme-btn")
     page_a.wait_for_selector("#theme-menu:not([hidden])")
-    page_a.click('.theme-item[data-theme-name="light"]')
+    page_a.click(f'.theme-item[data-theme-name="{chosen_theme}"]')
     page_a.wait_for_function(
-        "() => document.documentElement.dataset.theme === 'light'", timeout=ARRIVAL_TIMEOUT_MS
+        "theme => document.documentElement.dataset.theme === theme",
+        arg=chosen_theme, timeout=ARRIVAL_TIMEOUT_MS,
     )
-    assert page_a.evaluate("() => localStorage.getItem('webchat-theme')") == "light"
+    assert page_a.evaluate("() => localStorage.getItem('webchat-theme')") == chosen_theme
 
-    _assert_fits_phone(page_a, "/chat ở theme light")
+    _assert_fits_phone(page_a, f"/chat ở theme {chosen_theme}")
     _assert_fits_phone(page_b, "/chat của B")

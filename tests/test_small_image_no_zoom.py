@@ -139,9 +139,12 @@ def test_tiny_images_are_not_interactive_but_larger_ones_still_zoom(
                     assert page.locator(".lightbox").count() == 0
                 else:
                     assert state["role"] == "button", f"{engine}: ảnh {width}x{height} phải role=button"
-                    assert state["tabIndex"] == 0 and state["hasTabindex"] is True, state
+                    assert state["tabIndex"] == -1 and state["hasTabindex"] is True, state
                     assert state["cursor"] == "zoom-in", state
-                    page.locator(selector).click(force=True)
+                    page.locator(f'.msg[data-id="{message_id}"]').focus()
+                    page.keyboard.press("Enter")
+                    assert page.locator(selector).evaluate("img => img === document.activeElement")
+                    page.keyboard.press("Enter")
                     page.wait_for_selector(".lightbox", timeout=5000)
                     page.keyboard.press("Escape")
                     page.wait_for_function(

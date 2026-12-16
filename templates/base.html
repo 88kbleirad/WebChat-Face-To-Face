@@ -11,14 +11,27 @@
     (function () {
       try {
         var saved = localStorage.getItem("webchat-theme");
-        if (saved) document.documentElement.dataset.theme = saved;
+        if (saved) {
+          document.documentElement.dataset.theme = saved;
+          return;
+        }
       } catch (e) { /* trình duyệt chặn localStorage: dùng giao diện mặc định */ }
+      // Chưa chọn tay: theo cài đặt sáng/tối của hệ điều hành. Mặc định vẫn là "coffee".
+      try {
+        if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          document.documentElement.dataset.theme = "light";
+        }
+      } catch (e) { /* không hỗ trợ: giữ mặc định */ }
     })();
   </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
+<body{% if g.user %} class="has-user"{% endif %}>
 {% import "_macros.html" as ui %}
+
+{# Thanh báo mất mạng: ẩn mặc định, static/app.js bật khi navigator.onLine = false.
+   Nằm sẵn trong DOM nên trình đọc màn hình đọc được ngay khi hiện ra. #}
+<p id="offline-banner" role="status" hidden>Mất kết nối mạng — tin chưa gửi vẫn được giữ lại. Chọn “Thử lại” khi có mạng.</p>
 
 <header class="topbar">
   <a class="brand" href="{{ url_for('home_page') if g.user else url_for('login_page') }}">
@@ -26,24 +39,30 @@
   </a>
 
   {% if g.user %}
-    <nav class="nav">
-      <a class="navlink {{ 'active' if request.endpoint == 'home_page' }}" href="{{ url_for('home_page') }}">Trang chủ</a>
-      <a class="navlink {{ 'active' if request.endpoint in ('inbox_page', 'chat_page') }}" href="{{ url_for('inbox_page') }}">
-        Trò chuyện<span class="badge" id="unread-badge" hidden></span>
+    <nav class="nav" aria-label="Điều hướng chính">
+      <a class="navlink {{ 'active' if request.endpoint == 'home_page' }}" href="{{ url_for('home_page') }}"
+         {% if request.endpoint == 'home_page' %}aria-current="page"{% endif %}>Trang chủ</a>
+      <a class="navlink {{ 'active' if request.endpoint in ('inbox_page', 'chat_page') }}" href="{{ url_for('inbox_page') }}"
+         {% if request.endpoint in ('inbox_page', 'chat_page') %}aria-current="page"{% endif %}>
+        Trò chuyện<span class="badge" id="unread-badge" data-badge="unread" hidden></span>
       </a>
-      <a class="navlink {{ 'active' if request.endpoint == 'friends_page' }}" href="{{ url_for('friends_page') }}">Bạn bè</a>
-      <a class="navlink {{ 'active' if request.endpoint == 'search_page' }}" href="{{ url_for('search_page') }}">Tìm bạn</a>
-      <a class="navlink {{ 'active' if request.endpoint == 'notifications_page' }}" href="{{ url_for('notifications_page') }}">
-        Thông báo<span class="badge" id="notif-badge" hidden></span>
+      <a class="navlink {{ 'active' if request.endpoint == 'friends_page' }}" href="{{ url_for('friends_page') }}"
+         {% if request.endpoint == 'friends_page' %}aria-current="page"{% endif %}>Bạn bè</a>
+      <a class="navlink {{ 'active' if request.endpoint == 'search_page' }}" href="{{ url_for('search_page') }}"
+         {% if request.endpoint == 'search_page' %}aria-current="page"{% endif %}>Tìm bạn</a>
+      <a class="navlink {{ 'active' if request.endpoint == 'notifications_page' }}" href="{{ url_for('notifications_page') }}"
+         {% if request.endpoint == 'notifications_page' %}aria-current="page"{% endif %}>
+        Thông báo<span class="badge" id="notif-badge" data-badge="pending" hidden></span>
       </a>
       {% if is_admin() %}
-        <a class="navlink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}">Thống kê</a>
+        <a class="navlink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}"
+           {% if request.endpoint == 'dashboard' %}aria-current="page"{% endif %}>Thống kê</a>
       {% endif %}
     </nav>
 
     <div class="topbar-right">
       <div class="theme-picker">
-        <button type="button" class="btn-icon" id="theme-btn" title="Đổi giao diện" aria-haspopup="true">🎨</button>
+        <button type="button" class="btn-icon" id="theme-btn" title="Đổi giao diện" aria-label="Đổi giao diện" aria-expanded="false" aria-controls="theme-menu">🎨</button>
         <div class="theme-menu" id="theme-menu" hidden>
           {% for theme in themes %}
             <button type="button" class="theme-item" data-theme-name="{{ theme.name }}">
@@ -88,6 +107,41 @@
   Flask + MySQL &middot; đề tài: Xây dựng WebChat sử dụng Flask và quản trị CSDL MySQL
 </footer>
 
+{% if g.user %}
+{# Điều hướng di động: thanh tab cố định ở đáy, chỉ hiện ở màn ≤ 760 px (CSS).
+   Cùng đích với .nav ở thanh trên nên thứ tự Tab và mục đang xem vẫn nhất quán. #}
+<nav class="tabbar" aria-label="Điều hướng chính (di động)">
+  <a class="tablink {{ 'active' if request.endpoint == 'home_page' }}" href="{{ url_for('home_page') }}"
+     {% if request.endpoint == 'home_page' %}aria-current="page"{% endif %}>
+    <span class="tab-icon" aria-hidden="true">🏠</span>Trang chủ
+  </a>
+  <a class="tablink {{ 'active' if request.endpoint in ('inbox_page', 'chat_page') }}" href="{{ url_for('inbox_page') }}"
+     {% if request.endpoint in ('inbox_page', 'chat_page') %}aria-current="page"{% endif %}>
+    <span class="tab-icon" aria-hidden="true">💬</span>Trò chuyện
+    <span class="badge" data-badge="unread" hidden></span>
+  </a>
+  <a class="tablink {{ 'active' if request.endpoint == 'friends_page' }}" href="{{ url_for('friends_page') }}"
+     {% if request.endpoint == 'friends_page' %}aria-current="page"{% endif %}>
+    <span class="tab-icon" aria-hidden="true">👥</span>Bạn bè
+  </a>
+  <a class="tablink {{ 'active' if request.endpoint == 'search_page' }}" href="{{ url_for('search_page') }}"
+     {% if request.endpoint == 'search_page' %}aria-current="page"{% endif %}>
+    <span class="tab-icon" aria-hidden="true">🔍</span>Tìm bạn
+  </a>
+  <a class="tablink {{ 'active' if request.endpoint == 'notifications_page' }}" href="{{ url_for('notifications_page') }}"
+     {% if request.endpoint == 'notifications_page' %}aria-current="page"{% endif %}>
+    <span class="tab-icon" aria-hidden="true">🔔</span>Thông báo
+    <span class="badge" data-badge="pending" hidden></span>
+  </a>
+  {% if is_admin() %}
+    <a class="tablink {{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard') }}"
+       {% if request.endpoint == 'dashboard' %}aria-current="page"{% endif %}>
+      <span class="tab-icon" aria-hidden="true">📊</span>Thống kê
+    </a>
+  {% endif %}
+</nav>
+{% endif %}
+
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 {% if g.user %}
 <!-- Badge tức thời: server đẩy số đếm qua socket (realtime.broadcast_badge).
@@ -98,7 +152,7 @@
   (function () {
     if (typeof io !== "function") return;
     if (document.getElementById("chat-form")) return;  // chat.html tự xử lý
-    if (!document.getElementById("unread-badge") && !document.getElementById("notif-badge")) return;
+    if (!document.querySelector('[data-badge="unread"]') && !document.querySelector('[data-badge="pending"]')) return;
     io({ transports: ["websocket", "polling"] }).on("badge", function (data) {
       if (typeof window.webchatApplyBadge === "function") window.webchatApplyBadge(data);
     });

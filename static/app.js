@@ -9,12 +9,14 @@
 
   function closeMenu() {
     if (themeMenu) themeMenu.hidden = true;
+    if (themeBtn) themeBtn.setAttribute("aria-expanded", "false");
   }
 
   if (themeBtn && themeMenu) {
     themeBtn.addEventListener("click", function (event) {
       event.stopPropagation();
       themeMenu.hidden = !themeMenu.hidden;
+      themeBtn.setAttribute("aria-expanded", String(!themeMenu.hidden));
     });
 
     themeMenu.addEventListener("click", function (event) {
@@ -30,7 +32,10 @@
 
     document.addEventListener("click", closeMenu);
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") closeMenu();
+      if (event.key === "Escape" && !themeMenu.hidden) {
+        closeMenu();
+        themeBtn.focus();
+      }
     });
   }
 
@@ -53,16 +58,21 @@
   }, true);
 
   // ---------- Badge: lời mời kết bạn + tin nhắn chưa đọc ----------
-  var notifBadge = document.getElementById("notif-badge");
-  var unreadBadge = document.getElementById("unread-badge");
+  // Có hai nơi hiện cùng một số: thanh trên (desktop) và thanh tab đáy (di động), nên
+  // chọn theo `data-badge` thay vì theo id — thêm nơi hiển thị mới không phải sửa JS.
+  function badgesOf(kind) {
+    return document.querySelectorAll('[data-badge="' + kind + '"]');
+  }
 
-  function showCount(element, count) {
-    if (!element) return;
-    if (count > 0) {
-      element.textContent = String(count);
-      element.hidden = false;
-    } else {
-      element.hidden = true;
+  function showCount(kind, count) {
+    var nodes = badgesOf(kind);
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (count > 0) {
+        nodes[i].textContent = String(count);
+        nodes[i].hidden = false;
+      } else {
+        nodes[i].hidden = true;
+      }
     }
   }
 
@@ -71,8 +81,8 @@
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (data) {
         if (!data) return;
-        showCount(notifBadge, data.pending);
-        showCount(unreadBadge, data.unread);
+        showCount("pending", data.pending);
+        showCount("unread", data.unread);
       })
       .catch(function () { /* mất mạng: giữ nguyên badge cũ */ });
   }
@@ -81,8 +91,8 @@
   // Nhịp dưới đây vẫn chạy làm lưới an toàn (mất sự kiện, trang không mở được socket).
   window.webchatApplyBadge = function (data) {
     if (!data) return;
-    if (typeof data.pending === "number") showCount(notifBadge, data.pending);
-    if (typeof data.unread === "number") showCount(unreadBadge, data.unread);
+    if (typeof data.pending === "number") showCount("pending", data.pending);
+    if (typeof data.unread === "number") showCount("unread", data.unread);
   };
 
   // ---------- Heartbeat: giữ "đang hoạt động" đúng ----------
@@ -93,11 +103,39 @@
     }).catch(function () { /* mất mạng: nhịp sau thử lại */ });
   }
 
-  if (notifBadge || unreadBadge) {
+  if (badgesOf("pending").length || badgesOf("unread").length) {
     refreshBadges();
     setInterval(refreshBadges, 10000);
     beat();
     setInterval(beat, 60000);
+  }
+
+  // Thanh tab có thể cao hơn khi tên mục xuống dòng hoặc có vùng an toàn của máy.
+  var tabbar = document.querySelector(".tabbar");
+  if (tabbar && window.ResizeObserver) {
+    new ResizeObserver(function () {
+      var height = tabbar.getBoundingClientRect().height;
+      if (height > 0) document.body.style.setProperty("--tabbar-height", height + "px");
+    }).observe(tabbar);
+  }
+
+  // ---------- Mất mạng: thanh báo + giữ nhịp tim ----------
+  // Trạng thái "đang gửi dở" đã có trong trang chat (bong bóng lỗi + nút Thử lại); ở đây
+  // chỉ nói cho người dùng biết VÌ SAO, và tự gỡ khi mạng trở lại.
+  var offlineBanner = document.getElementById("offline-banner");
+
+  function showOffline(isOffline) {
+    if (!offlineBanner) return;
+    offlineBanner.hidden = !isOffline;
+  }
+
+  if (offlineBanner) {
+    showOffline(navigator.onLine === false);
+    window.addEventListener("offline", function () { showOffline(true); });
+    window.addEventListener("online", function () {
+      showOffline(false);
+      refreshBadges();
+    });
   }
 
   // ---------- Ảnh đính kèm: xem lớn (lightbox), ảnh lỗi + thử lại ----------
@@ -148,6 +186,7 @@
     var retry = document.createElement("button");
     retry.type = "button";
     retry.className = "mini msg-image-retry";
+    retry.tabIndex = img.closest('#bubbles[role="list"]') ? -1 : 0;
     retry.textContent = "Thử lại";
     retry.addEventListener("click", function () { retryImage(img, box); });
     box.append(text, retry);
@@ -249,7 +288,7 @@
     if (isZoomable(img)) {
       img.dataset.imageZoom = "1";
       img.classList.add("can-zoom");
-      img.tabIndex = 0;
+      img.tabIndex = img.closest('#bubbles[role="list"]') ? -1 : 0;
       img.setAttribute("role", "button");
       if (!img.getAttribute("aria-label")) img.setAttribute("aria-label", "Xem lớn ảnh đính kèm");
     } else {

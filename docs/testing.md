@@ -89,6 +89,35 @@ DB_NAME=webchat_db_test pytest tests/test_backup_restore.py tests/test_image_dig
 bash -n scripts/backup.sh && bash -n scripts/restore.sh
 ```
 
+## Frontend: parity, bàn phím và ảnh chụp
+
+```bash
+pytest -q tests/test_render_parity.py tests/test_ui_accessibility.py tests/test_ui_screenshots.py
+UI_SCREENSHOT_DIR=docs/screenshots/after pytest -q tests/test_ui_screenshots.py
+```
+
+Dùng cùng cấu hình database test và Chromium như các test trình duyệt khác. Bộ ảnh dựng dữ
+liệu cách ly bằng fixture, không cần đăng nhập demo hay truy cập database thật. Mặc định ảnh
+được ghi vào thư mục tạm của pytest; biến `UI_SCREENSHOT_DIR` cho phép giữ lại để review.
+Ảnh lịch sử trước thay đổi nằm ở [screenshots/before](screenshots/before/), ảnh giao diện mới
+ở [screenshots/after](screenshots/after/). Baseline và bộ ảnh mới dùng cảnh dữ liệu khác nhau:
+đây là bằng chứng review giao diện, không phải phép so sánh pixel tự động. Các assertion kiểm
+DOM, hình học, bàn phím, trạng thái và lỗi JavaScript độc lập với ảnh PNG.
+
+`test_render_parity.py` so HTML server và DOM từ API cho cả hai người dùng, gồm reply tới tin
+thu hồi/ảnh, ảnh cũ thiếu kích thước, ghim/sửa, cảm xúc chung/riêng và trạng thái đã nhận.
+`test_ui_accessibility.py` kiểm 320/390/1440 px, điều hướng khi chưa đăng nhập, thứ bậc heading,
+focus, lựa chọn theme, reduced motion, offline và tải lịch sử lỗi HTTP/mạng rồi thử lại.
+`test_ui_screenshots.py` chụp desktop/mobile cho login/signup/onboarding, các trang thành viên,
+dashboard và các trạng thái reply/reaction/lightbox/ảnh lỗi/offline/loading. Theme đổi bằng
+nút thật; offline và lỗi ảnh dùng điều kiện mạng thật của Playwright.
+
+Số đo trong `screenshots/after/*-metrics.json` lấy trực tiếp từ trình duyệt. Header mobile
+390×844 px cao 57 px, so với baseline đã ghi 188 px; không tràn ngang ở cảnh chụp desktop/mobile.
+50 bong bóng không thêm điểm Tab từ hàng nút thao tác; có vùng `aria-live` cho tin đến.
+Sáu theme được kiểm bằng `test_theme_contrast.py`; realtime, gửi lại không nhân đôi, ảnh,
+cuộn lịch sử và bố cục ba engine tiếp tục được canh bởi các test trình duyệt hiện có.
+
 ## Đo hiệu năng tầng CSDL
 
 Hai script chỉ dùng khi **đo**, không nằm trong bộ test (không tự chạy trong CI):
