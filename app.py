@@ -936,6 +936,10 @@ def reject_friend_request(request_id: int):
 def remove_friend(peer_id: int):
     """Huỷ kết bạn với một người (tin nhắn cũ vẫn nằm trong DB)."""
     if db.remove_friend(g.user["id"], peer_id):
+        # Đóng hội thoại đang mở giống hệt đường "chặn": nếu không, socket cũ của hai bên
+        # vẫn nằm trong room và giao diện bên kia vẫn tưởng còn quyền gửi — trong khi mọi
+        # thao tác ghi đã bị 403 ngay từ tầng dịch vụ. Client đã xử lý sự kiện này.
+        events.close_conversation(g.user["id"], peer_id, reason="unfriended")
         flash("Đã huỷ kết bạn.", "success")
     else:
         flash("Hai người chưa phải bạn bè.", "error")

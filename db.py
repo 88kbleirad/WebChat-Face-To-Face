@@ -869,7 +869,12 @@ def count_pending_requests(user_id: int) -> int:
 
 
 def remove_friend(user_id: int, peer_id: int) -> bool:
-    """Huỷ kết bạn (xoá dòng 'accepted'); tin nhắn cũ vẫn còn trong DB."""
+    """Huỷ kết bạn (xoá dòng 'accepted'); tin nhắn cũ vẫn còn trong DB.
+
+    Kèm dọn ``typing_state`` của cặp — giống ``block_user``: hết bạn bè thì tín hiệu "đang
+    nhập" không còn ý nghĩa và là dữ liệu của một quan hệ đã kết thúc (không có đường đọc
+    nào còn dùng tới nó).
+    """
     a, b = _check_pair(user_id, peer_id)
     with connection_scope() as conn, conn.cursor() as cursor:
         cursor.execute(
@@ -881,8 +886,17 @@ def remove_friend(user_id: int, peer_id: int) -> bool:
             """,
             (a, b, b, a),
         )
+        removed = cursor.rowcount == 1
+        cursor.execute(
+            """
+            DELETE FROM typing_state
+             WHERE (user_id = %s AND peer_id = %s)
+                OR (user_id = %s AND peer_id = %s)
+            """,
+            (a, b, b, a),
+        )
         conn.commit()
-        return cursor.rowcount == 1
+        return removed
 
 
 def update_password(user_id: int, password_hash: str) -> int:
