@@ -71,9 +71,9 @@ def _capture_queries():
         db.connection_scope = real_scope
 
 
-def _explain(conn, sql: str, params) -> dict:
-    """EXPLAIN câu SQL (trỏ sang database test) và trả về dòng kế hoạch đầu tiên."""
-    scoped_sql = (
+def _scope_sql(sql: str) -> str:
+    """Trỏ câu SQL chưa định danh bảng sang database test."""
+    return (
         sql.replace("user_blocks", f"`{TEST_DB}`.user_blocks")
         .replace("message_reactions", f"`{TEST_DB}`.message_reactions")
         # Phải thay tên DÀI trước: "message_attachments" không chứa "messages" nhưng giữ
@@ -82,12 +82,21 @@ def _explain(conn, sql: str, params) -> dict:
         .replace("messages", f"`{TEST_DB}`.messages")
         .replace("users", f"`{TEST_DB}`.users")
     )
+
+
+def _explain_all(conn, sql: str, params) -> list[dict]:
+    """Mọi dòng kế hoạch của EXPLAIN (một truy vấn UNION trả nhiều dòng)."""
     with conn.cursor() as cur:
-        cur.execute("EXPLAIN " + scoped_sql, params)
+        cur.execute("EXPLAIN " + _scope_sql(sql), params)
         cols = [d[0] for d in cur.description]
         rows = cur.fetchall() or []
     assert rows, "EXPLAIN không trả về dòng nào"
-    plans = [dict(zip(cols, row)) for row in rows]
+    return [dict(zip(cols, row)) for row in rows]
+
+
+def _explain(conn, sql: str, params) -> dict:
+    """EXPLAIN câu SQL (trỏ sang database test) và trả về dòng kế hoạch đầu tiên."""
+    plans = _explain_all(conn, sql, params)
     # Với JOIN, EXPLAIN trả nhiều dòng: chọn dòng của bảng messages
     for plan in plans:
         if plan.get("table") in ("messages", "m"):
@@ -151,6 +160,46 @@ def test_index_used_for_pair_conversation():
     )
     assert plan["type"] in ("range", "ref", "index"), f"kế hoạch truy vấn bất thường: {plan}"
     assert "filesort" not in str(plan.get("Extra") or "").lower(), f"không đọc theo index: {plan}"
+
+
+def test_pinned_panel_reads_the_pinned_index_not_the_whole_conversation():
+    """Panel tin ghim (nhánh UNION của ``fetch_poll_batch``) phải đọc ``idx_messages_pinned``.
+
+    Không có index này, MySQL quét toàn bộ tin của hội thoại chỉ để tìm dòng có ``pinned_at``
+    — chi phí tăng theo số tin của hội thoại, không theo số tin ghim (≤ 5).
+    """
+    an, binh = _seed(rows=5000)
+    user_a_id, user_b_id = sorted((an["id"], binh["id"]))
+
+    conn = _admin_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE `{TEST_DB}`.messages SET pinned_at = created_at"
+                " WHERE user_a_id = %s AND user_b_id = %s ORDER BY id DESC LIMIT 5",
+                (user_a_id, user_b_id),
+            )
+        conn.commit()
+
+        with _capture_queries() as captured:
+            messages, _recent, pinned = db.fetch_poll_batch(
+                an["id"], binh["id"], limit=50, recent_limit=10
+            )
+        assert len(captured) == 1, "một lần poll chỉ được một truy vấn cho phần tin nhắn"
+        sql, params = captured[0]
+        assert "pinned_at IS NOT NULL" in sql
+        assert len(pinned) == 5, "panel ghim phải trả đủ 5 tin đang ghim"
+        assert len(messages) == 50
+
+        plans = _explain_all(conn, sql, params)
+    finally:
+        conn.close()
+
+    keys = {plan.get("key") for plan in plans}
+    assert "idx_messages_pinned" in keys, f"nhánh tin ghim không dùng index: {plans}"
+    pinned_plan = next(plan for plan in plans if plan.get("key") == "idx_messages_pinned")
+    assert pinned_plan["type"] == "range", pinned_plan
+    assert int(pinned_plan["rows"]) <= 5 + 1, f"đọc quá nhiều dòng cho panel ghim: {pinned_plan}"
 
 
 def test_filter_range_boundaries_at_scale():

@@ -25,6 +25,7 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_connection_errors.py` | Lỗi kết nối: `DatabaseConnectionError` tiếng Việt, không lộ mật khẩu; mặc định khi thiếu `DB_*` (tài khoản ít quyền `webchat_app`, không phải `root`) + cảnh báo nêu tên từng biến thiếu |
 | `test_dashboard_admin.py` | Dashboard chỉ theo `ADMIN_EMAILS` và không lộ nội dung tin nhắn |
 | `test_dashboard_chart_scroll.py` | Dashboard ở 320/375/768 px trên 3 engine: biểu đồ giữ ≥ 480 px và cuộn trong `.chart-scroll`, trang `scrollWidth − clientWidth = 0`; mọi khung cuộn (2 biểu đồ + ≥3 bảng) có `tabindex="0"`, `role="region"`, `aria-label`; ArrowRight thật sự cuộn khung khi nội dung rộng hơn khung |
+| `test_dashboard_identity.py` | Hai tài khoản **trùng họ tên** vẫn là hai dòng/hai cột riêng trên dashboard: nhãn thêm `#id` chỉ khi tên trùng (`db.fetch_messages_between` → `sender_label`, `services.dashboard.sender_counts`), tên không trùng giữ nguyên nhãn, trang `/dashboard` có đúng hai dòng cho hai người |
 | `test_db_pool.py` | Pool kết nối: tái sử dụng, giới hạn kích thước, hợp đồng lỗi |
 | `test_friend_requests.py` | Bạn bè: gửi/chấp nhận/từ chối lời mời, danh sách, gợi ý |
 | `test_image_dims.py` | Bộ đọc kích thước từ header (PNG/JPEG/GIF/WEBP, `VP8X`/`VP8 `/`VP8L`, WebP động): từ chối header hỏng; EXIF `Orientation` 5..8 ⇒ đổi chỗ rộng/cao (khớp `PIL.ImageOps.exif_transpose`); `image_dims` chạy được khi chặn Pillow; `requirements.txt` không có Pillow |
@@ -43,13 +44,13 @@ CI trong `.github/workflows/tests.yml` cài cả MySQL 8.4, Chromium, Firefox v�
 | `test_message_idempotency.py` | `client_op_id`: gửi lại cùng mã — kể cả khi phản hồi HTTP mất, hoặc hai lần gửi chạy song song — chỉ tạo **một** dòng; hai tin cố ý giống nhau (khác mã) vẫn là hai tin; cùng mã khác nội dung/người nhận/ảnh ⇒ `409` và không ghi thêm, mã sai định dạng ⇒ `400`, thiếu mã = hành vi cũ, mã chỉ tính trong phạm vi người gửi; HTTP và WebSocket đi chung một hàm dịch vụ; ảnh gửi lại không để lại tệp mồ côi; `delivered` chỉ ghi khi **người nhận** ack (người gửi không tự ack) và chỉ ghi một lần; migration 007 idempotent và quay lui được |
 | `test_message_retry_browser.py` | Phần JS trong `templates/chat.html` trên Chromium thật (2 context): phản hồi hỏng/mất **sau khi** server đã ghi — có socket thì tin hiện đúng một lần và không báo lỗi sai, không socket thì giữ nội dung + nút “Thử lại” gửi lại **đúng mã thao tác** nên vẫn một tin; request không tới được server ⇒ “Thử lại” tạo đúng một tin; hai lần gửi cố ý cùng nội dung ⇒ hai bong bóng |
 | `test_messages.py` | Tầng tin nhắn: gửi, đọc theo cặp, phân trang theo id, kiểm tra dữ liệu |
-| `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql`; migration 004 (bảng `message_attachments`) kiểm idempotent cạnh đó, trong `test_images.py::test_migration_004_is_idempotent`; migration 005 (cột `width`/`height`) trong `test_image_display.py` |
+| `test_migration.py` | Migration 003 chạy hai lần: idempotent, dữ liệu cũ còn nguyên, từng cột/kiểu/thứ tự trùng `schema.sql`; migration 004 (bảng `message_attachments`) kiểm idempotent cạnh đó, trong `test_images.py::test_migration_004_is_idempotent`; migration 005 (cột `width`/`height`) trong `test_image_display.py`; migration 007/008 chạy cùng để "DB cũ + migrations" trùng `schema.sql`, và 008 **quay lui** (`DROP INDEX`) không mất dữ liệu rồi chạy lại được |
 | `test_narrow_dashboard_table.py` | `/dashboard` không tràn ngang ở 320/360/375/390 px trên 3 engine (Chromium + Firefox + WebKit), trình duyệt thật: bảng 5 cột (min-content 418,7 px) phải cuộn ngang trong `.table-scroll` chứ không đẩy `body` (lỗi 164/148/149 px ở 320 px); test đòi có bảng + dòng dữ liệu nên không pass rỗng |
 | `test_narrow_grid4.py` | `.grid-4` có thẻ dữ liệu trên `/`, `/friends`, `/blocked`: không tràn ngang ở 260/270/274/280/289/290/304/305/306/320/360/375/390 px trên Chromium, Firefox, WebKit; kiểm cả hai phía ngưỡng tràn cũ (305 px Chromium, 290 px Firefox/WebKit); chờ đăng nhập hoàn tất, thiếu engine thì skip |
 | `test_narrow_home_grid.py` | Trang chủ không tràn ngang ở 320/360/375/390 px trên 3 engine (Chromium + Firefox + WebKit), trình duyệt thật: cột gợi ý `.grid-3` phải dùng `min(280px, 100%)` để không rộng hơn khung (lỗi 25/10/10 px ở 320 px); test đòi trang có ≥ 1 thẻ gợi ý nên không thể pass rỗng |
 | `test_narrow_layout.py` | Bố cục màn hẹp 320/360/375/390 px trên **từng engine** (Chromium + Firefox + WebKit), trình duyệt thật: `/search` không tràn ngang (rule 120 px của ô tìm kiếm phải còn hiệu lực; ô nhập co được — `min-width: 0`), hàng nút trong bong bóng tin (Trả lời/Cảm xúc/Ghim/Sửa/Thu hồi) nằm trọn trong bong bóng và `#messages` không phải cuộn ngang |
 | `test_new_features.py` | Chặn người dùng, tìm người dùng, ghim tin (IDOR ghim, trần 5 tin với 12 luồng, race chặn ↔ lời mời, XSS trong tên/nội dung) |
-| `test_perf_index.py` | Index ở mức 10 000 tin: truy vấn theo ngày/cặp phải dùng index, không filesort |
+| `test_perf_index.py` | Index ở mức 10 000 tin: truy vấn theo ngày/cặp phải dùng index, không filesort; panel tin ghim (nhánh UNION của `fetch_poll_batch`) phải đọc `idx_messages_pinned` (range, ≤ 5 dòng) chứ không quét cả hội thoại |
 | `test_poll_queries.py` | Tối ưu truy vấn: ngữ cảnh hội thoại 1 câu, mỗi lần poll ≤ 3 câu |
 | `test_reactions.py` | Cảm xúc: một emoji/người/tin, tin đã thu hồi, hội thoại khác, emoji ngoài danh sách |
 | `test_realtime.py` | WebSocket phía server (`SocketIOTestClient`): Origin/phiên/room, mọi broadcast, payload sai kiểu, polling dự phòng, logout/đổi mật khẩu ngắt socket, badge |
@@ -87,5 +88,17 @@ Chạy kiểm tra digest và backup/restore (cần `mysql`, `mysqldump`, `sha256
 DB_NAME=webchat_db_test pytest tests/test_backup_restore.py tests/test_image_digest_migration.py tests/test_image_digest_backfill.py tests/test_image_display.py -q
 bash -n scripts/backup.sh && bash -n scripts/restore.sh
 ```
+
+## Đo hiệu năng tầng CSDL
+
+Hai script chỉ dùng khi **đo**, không nằm trong bộ test (không tự chạy trong CI):
+
+```bash
+python scripts/seed_dataset.py --db webchat_db_perf --scale medium   # bộ dữ liệu cách ly, tái lập được
+python scripts/measure_db.py --db webchat_db_perf --repeat 5 --memory   # độ trễ + EXPLAIN ANALYZE
+```
+
+`seed_dataset.py` **từ chối** ghi vào `webchat_db` thật. Số đo và kết luận (index nào thêm, đề xuất
+nào đã đo mà không lợi) ở [database.md](database.md) §Hiệu năng.
 
 Không chạy hai pytest process cùng lúc vì dùng chung DB test.

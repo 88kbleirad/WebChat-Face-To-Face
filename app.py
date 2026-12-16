@@ -55,7 +55,12 @@ import db  # noqa: E402
 import realtime  # noqa: E402
 from ratelimit import LIMITER  # noqa: E402
 from services import events  # noqa: E402
-from services.dashboard import _daily_chart, _summary, _top_senders_chart  # noqa: E402
+from services.dashboard import (  # noqa: E402
+    _daily_chart,
+    _summary,
+    _top_senders_chart,
+    sender_counts,
+)
 from services.media import (  # noqa: E402
     IMAGE_MAX_BYTES,
     _image_display_size,
@@ -1343,11 +1348,13 @@ def dashboard():
         charts["daily"] = _daily_chart(df)
         charts["senders"] = _top_senders_chart(df)
 
-    # Bảng chỉ gồm số liệu tổng hợp theo người gửi — không có nội dung tin nhắn nào
+    # Bảng chỉ gồm số liệu tổng hợp theo người gửi — không có nội dung tin nhắn nào.
+    # Nhóm theo ``sender_label`` (duy nhất theo sender_id): hai tài khoản trùng họ tên là
+    # hai dòng riêng, không cộng gộp thành một ("danh tính người dùng" giữ nguyên).
     total = len(df)
     rows = [
-        {"sender_name": name, "count": int(count), "share": round(100 * count / total, 1)}
-        for name, count in df.groupby("sender_name").size().sort_values(ascending=False).items()
+        {"sender_label": name, "count": int(count), "share": round(100 * count / total, 1)}
+        for name, count in sender_counts(df).items()
     ] if total else []
 
     # 10 tin gần nhất: chỉ người gửi, thời điểm và ĐỘ DÀI nội dung (nội dung bị thay bằng
@@ -1357,7 +1364,7 @@ def dashboard():
         latest = df.sort_values("created_at", ascending=False).head(10)
         recent = [
             {
-                "sender_name": row.sender_name,
+                "sender_label": row.sender_label,
                 "created_at": row.created_at,
                 "body_len": int(row.body_len or 0),
             }

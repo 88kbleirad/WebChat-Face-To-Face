@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS messages (
   pinned_at   DATETIME NULL,
   UNIQUE KEY uq_messages_op (sender_id, client_op_id),
   INDEX idx_messages_room (user_a_id, user_b_id, id),
+  -- Tin ghim trong một hội thoại: mỗi lần tải/mở chat đọc panel ghim (tối đa 5 tin).
+  -- Không có index này thì MySQL quét CẢ hội thoại chỉ để tìm dòng pinned_at IS NOT NULL
+  -- (đo ở hội thoại 40k tin: 27,6 ms xuống 0,15 ms — xem docs/database.md mục Hiệu năng).
+  INDEX idx_messages_pinned (user_a_id, user_b_id, pinned_at),
   INDEX idx_messages_created_at (created_at),
   INDEX idx_messages_sender (sender_id, created_at),
   INDEX idx_messages_reply (reply_to_id),
